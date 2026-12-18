@@ -1,6 +1,6 @@
-# API POS (`pos/`) — Reglas de Ingeniería
+# API POS (`backend-pos/`) — Reglas de Ingeniería
 
-Complementa las reglas globales de `../AGENTS.md`. Aplica exclusivamente a `pos/`, la API principal de operaciones del supermercado.
+Complementa las reglas globales de `../AGENTS.md`. Aplica exclusivamente a `backend-pos/`, la API principal de operaciones del supermercado (con repositorio Git propio `.git`).
 
 ## Alcance y stack vigente
 
@@ -37,7 +37,7 @@ Ante cualquier desfase documental (tablas, rutas o contratos ausentes), el códi
 
 ## Reglas de dominio, transacciones y persistencia
 
-- **Persistencia:** `spring.jpa.open-in-view: false` y `ddl-auto: none`. No modificar tablas ni columnas sin ADR y script de migración Flyway verificado (hoy `pos/` declara `flyway-mysql` pero no tiene `src/main/resources/db/migration/`; confirmar estrategia antes de cambios de esquema).
+- **Persistencia:** `spring.jpa.open-in-view: false` y `ddl-auto: none`. No modificar tablas ni columnas sin ADR y script de migración Flyway verificado en `src/main/resources/db/migration/` (`V1`–`V5`, sincronizado con `../pos-subscription-service/src/main/resources/db/migration/tenant/`).
 - **Inventario y concurrencia:**
   - `InventarioService` es el único servicio autorizado para modificar existencias, lotes y `movimiento_inventario`.
   - Prohibido stock negativo; los productos con `controlaVencimiento=true` deben consumir lotes por **FEFO** rechazando lotes vencidos.
