@@ -1,0 +1,53 @@
+server:
+  port: 8094
+
+spring:
+  application:
+    name: pos
+  profiles:
+    active: ${PROFILE_ACTIVE:dev}
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          jwk-set-uri: ${OAUTH2_JWK_SET_URI:http://localhost:8080/realms/spring-boot-supermarket-pos-dev/protocol/openid-connect/certs}
+
+  datasource:
+    url: ${PERSISTENCE_URL:jdbc:mysql://localhost:3306/supermarketpos_v2}
+    username: ${PERSISTENCE_USER:devSuper}
+    password: ${PERSISTENCE_PASSWORD:devSuper_2024}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  pos:
+    tenant:
+      default-schema: ${PERSISTENCE_SCHEMA:supermarketpos_v2}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none
+      naming:
+        physical-strategy: org.hibernate.boot.model.naming.PhysicalNamingStrategyStandardImpl
+        implicit-strategy: org.hibernate.boot.model.naming.ImplicitNamingStrategyLegacyJpaImpl
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+    baseline-version: 2
+    clean-disabled: true
+
+keycloak:
+  service-url: ${SPRING_KEY_CLOAK:http://localhost:9072}
+
+electronic:
+  billing:
+    url: ${ELECTRONIC_BILLING_API_URL:https://wrk.tas-la.com/facturacion.v30/invoice/}
+    encryption-key: ${POS_FE_ENCRYPTION_KEY:}
+rest:
+  template:
+    connection:
+      timeout: ${REST_TEMPLATE_CONNECTION_TIMEOUT:5000}
+    read:
+      timeout: ${REST_TEMPLATE_READ_TIMEOUT:10000}
+
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger - %msg%n"
