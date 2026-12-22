@@ -20,6 +20,9 @@ public class CategoriaController {
     }
     @PutMapping("/{id}") public CategoriaResponse actualizar(@PathVariable Long id, @RequestBody CategoriaRequest request) { return service.actualizar(id, request); }
     @GetMapping("/{id}") public CategoriaResponse consultar(@PathVariable Long id) { return service.consultar(id); }
-    @GetMapping public Page<CategoriaResponse> listar(Pageable pageable) { return service.listar(pageable); }
+    @GetMapping
+    public Page<CategoriaResponse> listar(@RequestParam(required = false) String q, Pageable pageable) {
+        return service.listar(q, pageable);
+    }
     @PatchMapping("/{id}/activo") public CategoriaResponse cambiarEstado(@PathVariable Long id, @RequestParam boolean activo) { return service.cambiarEstado(id, activo); }
 }

@@ -21,9 +21,12 @@ public interface ProductoRepository extends JpaRepository<Producto, Long> {
 
     @Query("""
             select p from Producto p
+            left join p.categoria c
+            left join c.categoriaPadre cp
+            left join p.marca m
             where (:activo is null or p.activo = :activo)
-              and (:categoriaId is null or p.categoria.idCategoria = :categoriaId)
-              and (:marcaId is null or p.marca.idMarca = :marcaId)
+              and (:categoriaId is null or c.idCategoria = :categoriaId or cp.idCategoria = :categoriaId)
+              and (:marcaId is null or m.idMarca = :marcaId)
               and (:q is null or lower(p.sku) like lower(concat('%', :q, '%'))
                    or lower(p.descripcion) like lower(concat('%', :q, '%'))
                    or lower(coalesce(p.nombreFactura, '')) like lower(concat('%', :q, '%')))

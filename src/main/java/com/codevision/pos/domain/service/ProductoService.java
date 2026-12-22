@@ -2,16 +2,19 @@ package com.codevision.pos.domain.service;
 
 import com.codevision.pos.domain.entity.catalogo.*;
 import com.codevision.pos.domain.repository.catalogo.*;
+import com.codevision.pos.domain.repository.inventario.InventarioRepository;
 import com.codevision.pos.domain.service.dto.producto.CodigoBarrasRequest;
 import com.codevision.pos.domain.service.dto.producto.CodigoBarrasResponse;
 import com.codevision.pos.domain.service.dto.producto.PrecioProductoRequest;
 import com.codevision.pos.domain.service.dto.producto.PrecioProductoResponse;
 import com.codevision.pos.domain.service.dto.producto.PresentacionResponse;
+import com.codevision.pos.domain.service.dto.producto.ProductoComponenteResponse;
 import com.codevision.pos.domain.service.dto.producto.ProductoImpuestoRequest;
 import com.codevision.pos.domain.service.dto.producto.ProductoImpuestoResponse;
 import com.codevision.pos.domain.service.dto.producto.ProductoRequest;
 import com.codevision.pos.domain.service.dto.producto.ProductoResponse;
 import com.codevision.pos.domain.service.dto.producto.ProductoSugerenciaResponse;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
@@ -39,6 +42,8 @@ public class ProductoService {
     private final ProductoImpuestoRepository productoImpuestos;
     private final ProductoPrecioHistorialRepository preciosHistorial;
     private final ProductoPresentacionRepository presentaciones;
+    private final ProductoComponenteRepository productoComponentes;
+    private final InventarioRepository inventarios;
 
     public ProductoService(ProductoRepository productos, AgrupacionRepository agrupaciones,
                            MarcaService marcaService, CategoriaService categoriaService,
@@ -46,6 +51,19 @@ public class ProductoService {
                            PrecioProductoService precioProductoService, ProductoPresentacionService productoPresentacionService,
                            ProductoCodigoBarrasRepository codigosBarras, ProductoImpuestoRepository productoImpuestos,
                            ProductoPrecioHistorialRepository preciosHistorial, ProductoPresentacionRepository presentaciones) {
+        this(productos, agrupaciones, marcaService, categoriaService, medidaService, impuestoService,
+                precioProductoService, productoPresentacionService, codigosBarras, productoImpuestos,
+                preciosHistorial, presentaciones, null, null);
+    }
+
+    @Autowired
+    public ProductoService(ProductoRepository productos, AgrupacionRepository agrupaciones,
+                           MarcaService marcaService, CategoriaService categoriaService,
+                           MedidaService medidaService, ImpuestoService impuestoService,
+                           PrecioProductoService precioProductoService, ProductoPresentacionService productoPresentacionService,
+                           ProductoCodigoBarrasRepository codigosBarras, ProductoImpuestoRepository productoImpuestos,
+                           ProductoPrecioHistorialRepository preciosHistorial, ProductoPresentacionRepository presentaciones,
+                           ProductoComponenteRepository productoComponentes, InventarioRepository inventarios) {
         this.productos = productos;
         this.agrupaciones = agrupaciones;
         this.marcaService = marcaService;
@@ -58,6 +76,8 @@ public class ProductoService {
         this.productoImpuestos = productoImpuestos;
         this.preciosHistorial = preciosHistorial;
         this.presentaciones = presentaciones;
+        this.productoComponentes = productoComponentes;
+        this.inventarios = inventarios;
     }
 
     public ProductoResponse crear(ProductoRequest request, Long usuarioId) {
@@ -83,8 +103,9 @@ public class ProductoService {
         actualizarComplementos(producto, request);
         if (request.precioVenta() != null) {
             var vigente = precioProductoService.precioVigente(id, LocalDateTime.now());
-            if (vigente.isEmpty() || vigente.get().precioVenta().compareTo(request.precioVenta()) != 0
-                    || !Objects.equals(vigente.get().precioCompraReferencia(), request.precioCompraReferencia())) {
+            if (vigente.isEmpty()
+                    || !mismoImporte(vigente.get().precioVenta(), request.precioVenta())
+                    || !mismoImporte(vigente.get().precioCompraReferencia(), request.precioCompraReferencia())) {
                 registrarPrecio(producto, request, usuarioId);
             }
         }
@@ -154,11 +175,14 @@ public class ProductoService {
                         pr -> pr.getProducto().getIdProducto(),
                         Collectors.mapping(this::mapearPresentacion, Collectors.toList())));
 
-        Map<Long, List<ProductoImpuestoResponse>> impuestosPorProducto = productoImpuestos.findAllByIdProductoIn(ids)
-                .stream()
+        List<ProductoImpuesto> impuestosLista = productoImpuestos.findAllByIdProductoIn(ids);
+        Map<Long, Impuesto> defsImpuesto = cargarDefinicionesImpuesto(impuestosLista);
+        Map<Long, List<ProductoImpuestoResponse>> impuestosPorProducto = impuestosLista.stream()
                 .collect(Collectors.groupingBy(
                         ProductoImpuesto::getIdProducto,
-                        Collectors.mapping(this::mapearImpuesto, Collectors.toList())));
+                        Collectors.mapping(x -> mapearImpuesto(x, defsImpuesto.get(x.getIdImpuesto())), Collectors.toList())));
+
+        Map<Long, List<ProductoComponenteResponse>> componentesPorProducto = cargarComponentesBatch(ids);
 
         List<ProductoResponse> dtos = contenido.stream()
                 .map(p -> construirRespuesta(
@@ -166,7 +190,8 @@ public class ProductoService {
                         precioPorProducto.get(p.getIdProducto()),
                         codigosPorProducto.getOrDefault(p.getIdProducto(), List.of()),
                         presentacionesPorProducto.getOrDefault(p.getIdProducto(), List.of()),
-                        impuestosPorProducto.getOrDefault(p.getIdProducto(), List.of())))
+                        impuestosPorProducto.getOrDefault(p.getIdProducto(), List.of()),
+                        componentesPorProducto.getOrDefault(p.getIdProducto(), List.of())))
                 .toList();
 
         return new PageImpl<>(dtos, pageable, pagina.getTotalElements());
@@ -208,6 +233,27 @@ public class ProductoService {
 
     public void cambiarEstado(Long id, boolean activo) {
         Producto producto = obtener(id);
+        if (!activo) {
+            if (Boolean.TRUE.equals(producto.getEsCompuesto())
+                    && inventarios != null
+                    && inventarios.existsByProducto_IdProductoAndUnidadesDisponiblesGreaterThan(id, BigDecimal.ZERO)) {
+                throw new IllegalStateException(
+                        "No se puede inactivar el producto compuesto " + producto.getSku()
+                                + " porque aún tiene unidades armadas en inventario. Libera/descompón las unidades primero.");
+            }
+            if (productoComponentes != null
+                    && productoComponentes.existsByProductoHijo_IdProductoAndActivoTrueAndProductoPadre_ActivoTrue(id)) {
+                throw new IllegalStateException(
+                        "No se puede inactivar el producto " + producto.getSku()
+                                + " porque está asociado como componente de un producto compuesto activo.");
+            }
+            if (inventarios != null
+                    && inventarios.existsByProducto_IdProductoAndUnidadesReservadasGreaterThan(id, BigDecimal.ZERO)) {
+                throw new IllegalStateException(
+                        "No se puede inactivar el producto " + producto.getSku()
+                                + " porque tiene unidades reservadas en productos compuestos.");
+            }
+        }
         producto.setActivo(activo);
         producto.setActualizadoEn(LocalDateTime.now());
     }
@@ -220,8 +266,13 @@ public class ProductoService {
         p.setCategoria(r.categoriaId() == null ? null : categoriaService.exigir(r.categoriaId()));
         p.setAgrupacion(ref(agrupaciones, r.agrupacionId(), "agrupación"));
         p.setMedidaInventario(medidaService.exigir(r.medidaInventarioId()));
-        p.setPermiteFraccion(r.permiteFraccion());
-        p.setControlaVencimiento(r.controlaVencimiento());
+        if (Boolean.TRUE.equals(p.getEsCompuesto())) {
+            p.setPermiteFraccion(false);
+            p.setControlaVencimiento(false);
+        } else {
+            p.setPermiteFraccion(r.permiteFraccion());
+            p.setControlaVencimiento(r.controlaVencimiento());
+        }
         p.setGramosAzucar(r.gramosAzucar());
         p.setActivo(r.activo());
     }
@@ -239,15 +290,25 @@ public class ProductoService {
                 new PrecioProductoRequest(r.precioVenta(), r.precioCompraReferencia(), r.motivoPrecio()), usuarioId);
     }
 
+    private boolean mismoImporte(BigDecimal a, BigDecimal b) {
+        if (a == null && b == null) return true;
+        if (a == null || b == null) return false;
+        return a.compareTo(b) == 0;
+    }
+
     private void actualizarComplementos(Producto producto, ProductoRequest r) {
         if (r.codigosBarras() != null) {
             long principales = r.codigosBarras().stream().filter(CodigoBarrasRequest::principal).filter(CodigoBarrasRequest::activo).count();
             if (principales > 1) throw new IllegalArgumentException("Solo puede existir un código de barras principal activo");
+            Set<String> codigosVistos = new HashSet<>();
             codigosBarras.findAllByProducto_IdProducto(producto.getIdProducto()).forEach(c -> c.setActivo(false));
             for (CodigoBarrasRequest request : r.codigosBarras()) {
                 if (request.codigoBarras() == null || request.codigoBarras().isBlank() || request.codigoBarras().length() > 50
                         || request.factorConversion() == null || request.factorConversion().signum() <= 0)
                     throw new IllegalArgumentException("Código de barras y factor de conversión válidos son obligatorios");
+                if (!codigosVistos.add(request.codigoBarras().trim().toLowerCase())) {
+                    throw new IllegalArgumentException("No puedes repetir el mismo código de barras en el producto: " + request.codigoBarras().trim());
+                }
                 String tipoCodigo = request.tipoCodigo() == null ? "EAN13" : request.tipoCodigo().toUpperCase();
                 if (!Set.of("EAN13", "EAN8", "UPC", "INTERNO", "OTRO").contains(tipoCodigo)) throw new IllegalArgumentException("Tipo de código de barras inválido");
                 ProductoCodigoBarras codigo = codigosBarras.findByCodigoBarrasIgnoreCase(request.codigoBarras().trim()).orElse(null);
@@ -290,20 +351,42 @@ public class ProductoService {
         List<CodigoBarrasResponse> codigos = codigosBarras.findAllByProducto_IdProducto(p.getIdProducto()).stream()
                 .map(this::mapearCodigoBarras).toList();
         List<PresentacionResponse> presentacionesDto = productoPresentacionService.listarPorProducto(p.getIdProducto());
-        List<ProductoImpuestoResponse> impuestosDto = productoImpuestos.findAllByIdProducto(p.getIdProducto()).stream()
-                .map(this::mapearImpuesto).toList();
-        return construirRespuesta(p, precio, codigos, presentacionesDto, impuestosDto);
+        List<ProductoImpuesto> impuestosLista = productoImpuestos.findAllByIdProducto(p.getIdProducto());
+        Map<Long, Impuesto> defsImpuesto = cargarDefinicionesImpuesto(impuestosLista);
+        List<ProductoImpuestoResponse> impuestosDto = impuestosLista.stream()
+                .map(x -> mapearImpuesto(x, defsImpuesto.get(x.getIdImpuesto()))).toList();
+        List<ProductoComponenteResponse> componentesDto = Boolean.TRUE.equals(p.getEsCompuesto()) && productoComponentes != null
+                ? productoComponentes.findAllActivosPorPadre(p.getIdProducto()).stream()
+                        .map(this::mapearComponente).toList()
+                : List.of();
+        return construirRespuesta(p, precio, codigos, presentacionesDto, impuestosDto, componentesDto);
     }
 
     private ProductoResponse construirRespuesta(Producto p, BigDecimal precio,
                                                 List<CodigoBarrasResponse> codigos,
                                                 List<PresentacionResponse> presentacionesDto,
-                                                List<ProductoImpuestoResponse> impuestosDto) {
+                                                List<ProductoImpuestoResponse> impuestosDto,
+                                                List<ProductoComponenteResponse> componentesDto) {
         return new ProductoResponse(p.getIdProducto(), p.getSku(), p.getDescripcion(), p.getNombreFactura(),
                 p.getMarca() == null ? null : p.getMarca().getIdMarca(), p.getCategoria() == null ? null : p.getCategoria().getIdCategoria(),
                 p.getAgrupacion() == null ? null : p.getAgrupacion().getIdAgrupacion(), p.getMedidaInventario().getIdMedida(),
                 Boolean.TRUE.equals(p.getPermiteFraccion()), Boolean.TRUE.equals(p.getControlaVencimiento()), p.getGramosAzucar(),
-                Boolean.TRUE.equals(p.getActivo()), precio, codigos, presentacionesDto, impuestosDto);
+                Boolean.TRUE.equals(p.getActivo()), precio, codigos, presentacionesDto, impuestosDto,
+                Boolean.TRUE.equals(p.getEsCompuesto()), componentesDto);
+    }
+
+    private Map<Long, List<ProductoComponenteResponse>> cargarComponentesBatch(List<Long> ids) {
+        if (productoComponentes == null || ids == null || ids.isEmpty()) return Map.of();
+        List<ProductoComponente> lista = productoComponentes.findAllActivosPorPadres(ids);
+        if (lista == null || lista.isEmpty()) return Map.of();
+        return lista.stream().collect(Collectors.groupingBy(
+                pc -> pc.getProductoPadre().getIdProducto(),
+                Collectors.mapping(this::mapearComponente, Collectors.toList())));
+    }
+
+    private ProductoComponenteResponse mapearComponente(ProductoComponente pc) {
+        Producto h = pc.getProductoHijo();
+        return new ProductoComponenteResponse(h.getIdProducto(), h.getSku(), h.getDescripcion(), pc.getCantidad());
     }
 
     private CodigoBarrasResponse mapearCodigoBarras(ProductoCodigoBarras c) {
@@ -317,8 +400,22 @@ public class ProductoService {
                 Boolean.TRUE.equals(pr.getPermiteVenta()), Boolean.TRUE.equals(pr.getActivo()));
     }
 
-    private ProductoImpuestoResponse mapearImpuesto(ProductoImpuesto x) {
-        return new ProductoImpuestoResponse(x.getIdImpuesto(), x.getValorEspecifico(),
-                Boolean.TRUE.equals(x.getIncluidoEnPrecio()), Boolean.TRUE.equals(x.getActivo()));
+    private Map<Long, Impuesto> cargarDefinicionesImpuesto(List<ProductoImpuesto> lista) {
+        if (lista == null || lista.isEmpty()) return Map.of();
+        List<Long> impuestoIds = lista.stream().map(ProductoImpuesto::getIdImpuesto).distinct().toList();
+        Map<Long, Impuesto> defs = impuestoService.buscarPorIds(impuestoIds);
+        return defs == null ? Map.of() : defs;
+    }
+
+    private ProductoImpuestoResponse mapearImpuesto(ProductoImpuesto x, Impuesto def) {
+        return new ProductoImpuestoResponse(
+                x.getIdImpuesto(),
+                def == null ? null : def.getCodigo(),
+                def == null ? null : def.getDescripcion(),
+                def == null ? null : def.getPorcentaje(),
+                def == null ? null : def.getTipo(),
+                x.getValorEspecifico(),
+                Boolean.TRUE.equals(x.getIncluidoEnPrecio()),
+                Boolean.TRUE.equals(x.getActivo()));
     }
 }

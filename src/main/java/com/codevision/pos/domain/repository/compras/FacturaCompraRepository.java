@@ -64,4 +64,21 @@ public interface FacturaCompraRepository extends JpaRepository<FacturaCompra, Lo
                                          @Param("desde") LocalDate desde,
                                          @Param("hasta") LocalDate hasta,
                                          Pageable pageable);
+
+    interface ResumenComprasProjection {
+        java.math.BigDecimal getTotal();
+        Long getCantidad();
+    }
+
+    @Query("""
+            select coalesce(sum(f.total), 0) as total, count(f.idFacturaCompra) as cantidad
+            from FacturaCompra f
+            where f.empresa.idEmpresa = :empresaId
+              and f.estado = 'CONTABILIZADA'
+              and f.fechaEmision >= :desde
+              and f.fechaEmision <= :hasta
+            """)
+    ResumenComprasProjection resumirContabilizadasEnRango(@Param("empresaId") Long empresaId,
+                                                          @Param("desde") LocalDate desde,
+                                                          @Param("hasta") LocalDate hasta);
 }

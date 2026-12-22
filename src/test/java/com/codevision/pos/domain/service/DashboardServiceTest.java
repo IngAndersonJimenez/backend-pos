@@ -4,6 +4,8 @@ import com.codevision.pos.domain.entity.caja.CajaSesion;
 import com.codevision.pos.domain.entity.organizacion.Empresa;
 import com.codevision.pos.domain.entity.organizacion.Usuario;
 import com.codevision.pos.domain.repository.caja.CajaSesionRepository;
+import com.codevision.pos.domain.repository.compras.FacturaCompraRepository;
+import com.codevision.pos.domain.repository.gastos.GastoRepository;
 import com.codevision.pos.domain.repository.inventario.InventarioLoteRepository;
 import com.codevision.pos.domain.repository.inventario.InventarioRepository;
 import com.codevision.pos.domain.repository.organizacion.UsuarioRepository;
@@ -18,7 +20,6 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
-import java.sql.Date;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -40,6 +41,8 @@ class DashboardServiceTest {
     @Mock private InventarioRepository inventarios;
     @Mock private InventarioLoteRepository lotes;
     @Mock private CuentaPorPagarRepository cuentasPorPagar;
+    @Mock private FacturaCompraRepository facturasCompra;
+    @Mock private GastoRepository gastos;
 
     @Test
     void resumenAgregaKpisRellenaDiasSinVentasYCalculaTicketPromedio() {
@@ -64,7 +67,7 @@ class DashboardServiceTest {
 
         LocalDate hoy = LocalDate.now();
         FacturaVentaRepository.VentaDiariaProjection diaHoy = new FacturaVentaRepository.VentaDiariaProjection() {
-            public Date getFecha() { return Date.valueOf(hoy); }
+            public LocalDate getFecha() { return hoy; }
             public BigDecimal getTotal() { return new BigDecimal("100000"); }
             public Long getTransacciones() { return 3L; }
         };
@@ -89,8 +92,64 @@ class DashboardServiceTest {
         when(detallesVenta.topProductosVendidos(eq(1L), any(LocalDateTime.class), any(LocalDateTime.class), any()))
                 .thenReturn(List.<Object[]>of(new Object[]{1L, "7701", "Leche Entera", new BigDecimal("12"), new BigDecimal("72000")}));
 
+        InventarioRepository.ProductoReposicionProjection agotado = new InventarioRepository.ProductoReposicionProjection() {
+            public Long getProductoId() { return 2L; }
+            public String getSku() { return "7702"; }
+            public String getDescripcion() { return "Arroz Diana 500g"; }
+            public Long getBodegaId() { return 1L; }
+            public String getBodegaNombre() { return "Bodega Principal"; }
+            public BigDecimal getStockActual() { return BigDecimal.ZERO; }
+            public BigDecimal getStockMinimo() { return new BigDecimal("10"); }
+            public BigDecimal getStockMaximo() { return new BigDecimal("30"); }
+            public BigDecimal getUnidadesVendidasPeriodo() { return new BigDecimal("18"); }
+        };
+        InventarioRepository.ProductoReposicionProjection bajo = new InventarioRepository.ProductoReposicionProjection() {
+            public Long getProductoId() { return 3L; }
+            public String getSku() { return "7703"; }
+            public String getDescripcion() { return "Aceite Gourmet 1L"; }
+            public Long getBodegaId() { return 1L; }
+            public String getBodegaNombre() { return "Bodega Principal"; }
+            public BigDecimal getStockActual() { return new BigDecimal("3"); }
+            public BigDecimal getStockMinimo() { return new BigDecimal("8"); }
+            public BigDecimal getStockMaximo() { return null; }
+            public BigDecimal getUnidadesVendidasPeriodo() { return new BigDecimal("6"); }
+        };
+        when(inventarios.topProductosPorReponer(eq(1L), any(LocalDateTime.class), any(LocalDateTime.class), eq(8)))
+                .thenReturn(List.of(agotado, bajo));
+
+        DetalleFacturaVentaRepository.VentaCategoriaProjection catLacteos = new DetalleFacturaVentaRepository.VentaCategoriaProjection() {
+            public Long getCategoriaId() { return 10L; }
+            public String getCategoria() { return "Lácteos y Huevos"; }
+            public BigDecimal getUnidades() { return new BigDecimal("42"); }
+            public BigDecimal getTotal() { return new BigDecimal("210000"); }
+        };
+        when(detallesVenta.ventasPorCategoria(eq(1L), any(LocalDateTime.class), any(LocalDateTime.class), eq(8)))
+                .thenReturn(List.of(catLacteos));
+
+        DetalleFacturaVentaRepository.RentabilidadVentasProjection rentProj = new DetalleFacturaVentaRepository.RentabilidadVentasProjection() {
+            public BigDecimal getVentasNetas() { return new BigDecimal("300000"); }
+            public BigDecimal getCostoEstimado() { return new BigDecimal("210000"); }
+            public BigDecimal getVentasNetasConCosto() { return new BigDecimal("270000"); }
+        };
+        when(detallesVenta.resumirRentabilidadVentas(eq(1L), any(LocalDateTime.class), any(LocalDateTime.class)))
+                .thenReturn(rentProj);
+
+        FacturaCompraRepository.ResumenComprasProjection comprasProj = new FacturaCompraRepository.ResumenComprasProjection() {
+            public BigDecimal getTotal() { return new BigDecimal("220000"); }
+            public Long getCantidad() { return 4L; }
+        };
+        when(facturasCompra.resumirContabilizadasEnRango(eq(1L), any(LocalDate.class), any(LocalDate.class)))
+                .thenReturn(comprasProj);
+
+        GastoRepository.ResumenGastosProjection gastosProj = new GastoRepository.ResumenGastosProjection() {
+            public BigDecimal getTotal() { return new BigDecimal("25000"); }
+            public Long getCantidad() { return 2L; }
+        };
+        when(gastos.resumirRegistradosEnRango(eq(1L), any(LocalDate.class), any(LocalDate.class)))
+                .thenReturn(gastosProj);
+
         DashboardService service = new DashboardService(
-                usuarios, facturasVenta, detallesVenta, ventaPagos, cajaSesiones, inventarios, lotes, cuentasPorPagar);
+                usuarios, facturasVenta, detallesVenta, ventaPagos, cajaSesiones, inventarios, lotes, cuentasPorPagar, facturasCompra, gastos);
 
         DashboardResumenResponse res = service.resumen(7, 10L);
 
@@ -106,5 +165,21 @@ class DashboardServiceTest {
         assertThat(res.serieVentas().getFirst().total()).isEqualByComparingTo("0.00");
         assertThat(res.ventasPorMedioPago()).hasSize(1);
         assertThat(res.topProductos()).hasSize(1);
+        assertThat(res.productosPorReponer()).hasSize(2);
+        assertThat(res.productosPorReponer().getFirst().estado()).isEqualTo("AGOTADO");
+        assertThat(res.productosPorReponer().getFirst().sugeridoReponer()).isEqualByComparingTo("30.000");
+        assertThat(res.productosPorReponer().getLast().estado()).isEqualTo("BAJO");
+        assertThat(res.productosPorReponer().getLast().sugeridoReponer()).isEqualByComparingTo("5.000");
+        assertThat(res.ventasPorCategoria()).hasSize(1);
+        assertThat(res.ventasPorCategoria().getFirst().porcentaje()).isEqualByComparingTo("60.00");
+        assertThat(res.rentabilidadPeriodo().utilidadBrutaEstimada()).isEqualByComparingTo("90000.00");
+        assertThat(res.rentabilidadPeriodo().margenBrutoPorcentaje()).isEqualByComparingTo("30.00");
+        assertThat(res.rentabilidadPeriodo().coberturaCostoPorcentaje()).isEqualByComparingTo("90.00");
+        assertThat(res.rentabilidadPeriodo().comprasTotal()).isEqualByComparingTo("220000.00");
+        assertThat(res.rentabilidadPeriodo().comprasCantidad()).isEqualTo(4L);
+        assertThat(res.rentabilidadPeriodo().balanceComercial()).isEqualByComparingTo("130000.00");
+        assertThat(res.rentabilidadPeriodo().gastosPeriodo()).isEqualByComparingTo("25000.00");
+        assertThat(res.rentabilidadPeriodo().gastosCantidad()).isEqualTo(2L);
+        assertThat(res.rentabilidadPeriodo().utilidadNetaOperativaEstimada()).isEqualByComparingTo("65000.00");
     }
 }

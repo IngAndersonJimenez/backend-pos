@@ -42,6 +42,8 @@ public class InventarioLote {
     private BigDecimal cantidadInicial;
     @Column(name = "cantidad_disponible", precision = 18, scale = 3, nullable = false)
     private BigDecimal cantidadDisponible;
+    @Column(name = "cantidad_reservada", precision = 18, scale = 3, nullable = false)
+    private BigDecimal cantidadReservada = new BigDecimal("0.000");
     @Column(name = "costo_unitario", precision = 18, scale = 4, nullable = false)
     private BigDecimal costoUnitario;
     @Column(name = "creado_en", nullable = false)

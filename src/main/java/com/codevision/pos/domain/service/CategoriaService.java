@@ -36,7 +36,15 @@ public class CategoriaService {
     public CategoriaResponse consultar(Long id) { return respuesta(obtener(id)); }
 
     @Transactional(readOnly = true)
-    public Page<CategoriaResponse> listar(Pageable pageable) { return categorias.findAll(pageable).map(this::respuesta); }
+    public Page<CategoriaResponse> listar(Pageable pageable) { return listar(null, pageable); }
+
+    @Transactional(readOnly = true)
+    public Page<CategoriaResponse> listar(String q, Pageable pageable) {
+        if (q == null || q.isBlank()) {
+            return categorias.findAll(pageable).map(this::respuesta);
+        }
+        return categorias.findByDescripcionContainingIgnoreCase(q.trim(), pageable).map(this::respuesta);
+    }
 
     public CategoriaResponse cambiarEstado(Long id, boolean activo) {
         Categoria categoria = obtener(id);

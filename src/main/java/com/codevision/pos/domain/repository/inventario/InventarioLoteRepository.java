@@ -27,12 +27,28 @@ public interface InventarioLoteRepository extends JpaRepository<InventarioLote, 
                                                     @Param("bodegaId") Long bodegaId,
                                                     @Param("hoy") LocalDate hoy);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select l from InventarioLote l where l.producto.idProducto = :productoId " +
+            "and l.bodega.idBodega = :bodegaId and l.cantidadReservada > 0 " +
+            "order by case when l.fechaVencimiento is null then 1 else 0 end asc, " +
+            "l.fechaVencimiento asc, l.creadoEn asc")
+    List<InventarioLote> findReservedFefoForUpdate(@Param("productoId") Long productoId,
+                                                   @Param("bodegaId") Long bodegaId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select l from InventarioLote l where l.producto.idProducto = :productoId " +
+            "and l.bodega.idBodega = :bodegaId and l.cantidadReservada > 0 " +
+            "order by case when l.fechaVencimiento is null then 0 else 1 end asc, " +
+            "l.fechaVencimiento desc, l.creadoEn desc")
+    List<InventarioLote> findReservedForReleaseForUpdate(@Param("productoId") Long productoId,
+                                                         @Param("bodegaId") Long bodegaId);
+
     @Query(value = """
             select l from InventarioLote l
             join fetch l.producto p
             where l.bodega.idBodega = :bodegaId
               and (:productoId is null or p.idProducto = :productoId)
-              and (:soloDisponibles = false or l.cantidadDisponible > 0)
+              and (:soloDisponibles = false or l.cantidadDisponible > 0 or l.cantidadReservada > 0)
               and (:fechaLimite is null or (l.fechaVencimiento is not null and l.fechaVencimiento <= :fechaLimite))
             order by case when l.fechaVencimiento is null then 1 else 0 end asc,
                      l.fechaVencimiento asc,
@@ -43,7 +59,7 @@ public interface InventarioLoteRepository extends JpaRepository<InventarioLote, 
             join l.producto p
             where l.bodega.idBodega = :bodegaId
               and (:productoId is null or p.idProducto = :productoId)
-              and (:soloDisponibles = false or l.cantidadDisponible > 0)
+              and (:soloDisponibles = false or l.cantidadDisponible > 0 or l.cantidadReservada > 0)
               and (:fechaLimite is null or (l.fechaVencimiento is not null and l.fechaVencimiento <= :fechaLimite))
             """)
     Page<InventarioLote> buscarPorBodega(@Param("bodegaId") Long bodegaId,
@@ -57,7 +73,7 @@ public interface InventarioLoteRepository extends JpaRepository<InventarioLote, 
             from InventarioLote l
             where l.bodega.sucursal.empresa.idEmpresa = :empresaId
               and l.bodega.activo = true
-              and l.cantidadDisponible > 0
+              and (l.cantidadDisponible > 0 or l.cantidadReservada > 0)
               and l.fechaVencimiento is not null
               and l.fechaVencimiento <= :fechaLimite
             """)

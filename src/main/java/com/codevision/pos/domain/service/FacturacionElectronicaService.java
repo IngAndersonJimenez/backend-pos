@@ -2,6 +2,7 @@ package com.codevision.pos.domain.service;
 
 import com.codevision.pos.domain.entity.facturacion.ConfiguracionFacturacionElectronica;
 import com.codevision.pos.domain.entity.facturacion.DocumentoElectronico;
+import com.codevision.pos.domain.entity.facturacion.TpConfiguracion;
 import com.codevision.pos.domain.entity.organizacion.Empresa;
 import com.codevision.pos.domain.entity.organizacion.Usuario;
 import com.codevision.pos.domain.entity.pagos.VentaPago;
@@ -10,6 +11,7 @@ import com.codevision.pos.domain.entity.ventas.DetalleVentaImpuesto;
 import com.codevision.pos.domain.entity.ventas.FacturaVenta;
 import com.codevision.pos.domain.repository.facturacion.ConfiguracionFacturacionElectronicaRepository;
 import com.codevision.pos.domain.repository.facturacion.DocumentoElectronicoRepository;
+import com.codevision.pos.domain.repository.facturacion.TpConfiguracionRepository;
 import com.codevision.pos.domain.repository.organizacion.UsuarioRepository;
 import com.codevision.pos.domain.repository.pagos.VentaPagoRepository;
 import com.codevision.pos.domain.repository.ventas.DetalleFacturaVentaRepository;
@@ -26,6 +28,7 @@ import com.codevision.pos.domain.service.facturacion.ProveedorFacturacionElectro
 import com.codevision.pos.domain.service.facturacion.lafactura.LaFacturaClient;
 import com.codevision.pos.domain.service.facturacion.lafactura.LaFacturaMapper;
 import com.codevision.pos.domain.service.facturacion.lafactura.LaFacturaPayloads.LaFacturaRequest;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -40,10 +43,23 @@ import java.util.stream.Collectors;
 @Service
 public class FacturacionElectronicaService {
     private static final String TIPO_FACTURA = "FACTURA_VENTA";
+    private static final String ORIGEN_TP_CONFIGURACION = "TP_CONFIGURACION";
+    private static final String ORIGEN_CONFIGURACION_EMPRESA = "CONFIGURACION_EMPRESA";
+    private static final String PARAM_DATOS_FACTURACION = "DATOS_FACTURACION";
+    private static final String PARAM_FACTURAS_DISPONIBLES = "FACTURAS_DISPONIBLES";
+    private static final String PARAM_PREFIX = "lafactura.invoice.prefix";
+    private static final String PARAM_NOTE2 = "lafactura.invoice.note2";
+    private static final String PARAM_ENVIO_AUTOMATICO = "lafactura.envio.automatico";
+    private static final String PARAM_API_URL = "lafactura.api.url";
+    private static final String PARAM_AMBIENTE = "lafactura.api.ambiente";
+    private static final String PARAM_HABILITADO = "lafactura.habilitado";
+    private static final String PARAM_CUSTOMER_CITY = "lafactura.customer.city";
+    private static final String PARAM_CUSTOMER_SUBENTITY = "lafactura.customer.countrySubentity";
     private static final Set<String> AMBIENTES_VALIDOS = Set.of("PRUEBAS", "PRODUCCION");
     private static final Set<String> ESTADOS_VALIDOS = Set.of("PENDIENTE", "ENVIANDO", "ACEPTADA", "RECHAZADA", "ERROR_CONEXION");
 
     private final ConfiguracionFacturacionElectronicaRepository configuraciones;
+    private final TpConfiguracionRepository tpConfiguraciones;
     private final DocumentoElectronicoRepository documentos;
     private final FacturaVentaRepository facturas;
     private final DetalleFacturaVentaRepository detalles;
@@ -68,8 +84,28 @@ public class FacturacionElectronicaService {
             LaFacturaMapper laFacturaMapper,
             ProveedorFacturacionElectronica proveedor,
             TransactionTemplate txTemplate,
+            String defaultProviderUrl) {
+        this(configuraciones, null, documentos, facturas, detalles, detalleImpuestos, pagos,
+                usuarios, cryptoService, laFacturaMapper, proveedor, txTemplate, defaultProviderUrl);
+    }
+
+    @Autowired
+    public FacturacionElectronicaService(
+            ConfiguracionFacturacionElectronicaRepository configuraciones,
+            TpConfiguracionRepository tpConfiguraciones,
+            DocumentoElectronicoRepository documentos,
+            FacturaVentaRepository facturas,
+            DetalleFacturaVentaRepository detalles,
+            DetalleVentaImpuestoRepository detalleImpuestos,
+            VentaPagoRepository pagos,
+            UsuarioRepository usuarios,
+            CredentialCryptoService cryptoService,
+            LaFacturaMapper laFacturaMapper,
+            ProveedorFacturacionElectronica proveedor,
+            TransactionTemplate txTemplate,
             @Value("${electronic.billing.url:https://wrk.tas-la.com/facturacion.v30/invoice/}") String defaultProviderUrl) {
         this.configuraciones = configuraciones;
+        this.tpConfiguraciones = tpConfiguraciones;
         this.documentos = documentos;
         this.facturas = facturas;
         this.detalles = detalles;
@@ -87,6 +123,10 @@ public class FacturacionElectronicaService {
         return txTemplate.execute(status -> {
             Usuario actor = exigirUsuarioActivo(actorId);
             Empresa empresa = actor.getEmpresa();
+            Map<String, TpConfiguracion> tpParams = cargarParametrosTp();
+            if (!tpParams.isEmpty()) {
+                return construirRespuestaDesdeTp(empresa.getIdEmpresa(), tpParams);
+            }
             return configuraciones.findByEmpresa_IdEmpresa(empresa.getIdEmpresa())
                     .map(this::mapearConfig)
                     .orElseGet(() -> new ConfiguracionFacturacionResponse(
@@ -113,6 +153,17 @@ public class FacturacionElectronicaService {
         return txTemplate.execute(status -> {
             Usuario actor = exigirUsuarioActivo(actorId);
             Empresa empresa = actor.getEmpresa();
+            Map<String, TpConfiguracion> tpParams = cargarParametrosTp();
+
+            // Cuando el tenant usa tp_configuracion, el usuario solo puede editar preferencias comerciales
+            // (nota en factura y envío automático). Los parámetros técnicos y credenciales son exclusivos de soporte/BD.
+            if (!tpParams.isEmpty()) {
+                String notaDefecto = opcional(request.notaDefecto(), "notaDefecto", 250);
+                boolean envioAutomatico = request.envioAutomatico() == null ? true : request.envioAutomatico();
+                guardarParametroTp(PARAM_NOTE2, notaDefecto);
+                guardarParametroTp(PARAM_ENVIO_AUTOMATICO, String.valueOf(envioAutomatico));
+                return construirRespuestaDesdeTp(empresa.getIdEmpresa(), cargarParametrosTp());
+            }
 
             String proveedorCode = limpiar(request.proveedor(), LaFacturaClient.PROVEEDOR, 40).toUpperCase();
             String ambiente = limpiar(request.ambiente(), "PRUEBAS", 20).toUpperCase();
@@ -228,15 +279,49 @@ public class FacturacionElectronicaService {
             return new EnvioPreparado(null, null, null, mapearDocumento(existenteOpt.get()));
         }
 
-        ConfiguracionFacturacionElectronica config = configuraciones
+        Map<String, TpConfiguracion> tpParams = cargarParametrosTp();
+        ConfiguracionFacturacionElectronica legacyConfig = configuraciones
                 .findByEmpresa_IdEmpresa(actor.getEmpresa().getIdEmpresa())
-                .orElseThrow(() -> new IllegalStateException(
-                        "La empresa no tiene parametrizada la facturación electrónica"));
-        if (!Boolean.TRUE.equals(config.getHabilitado())) {
-            throw new IllegalStateException("La facturación electrónica no está habilitada para la empresa");
-        }
-        if (config.getUsuarioApi() == null || config.getUsuarioApi().isBlank() || config.getClaveApiCifrada() == null) {
-            throw new IllegalStateException("Faltan credenciales de API de LaFactura.co en la configuración");
+                .orElse(null);
+
+        boolean usaTp = !tpParams.isEmpty() && tieneCredencialesTp(tpParams);
+        CredencialesProveedor credenciales;
+        ConfiguracionFacturacionElectronica configEfectiva;
+        String prefijo;
+        String proveedorCode;
+
+        if (usaTp) {
+            if (!parseBoolean(valor1(tpParams, PARAM_HABILITADO, null), true)) {
+                throw new IllegalStateException("La facturación electrónica está deshabilitada en tp_configuracion");
+            }
+            validarCupoDisponible();
+            credenciales = resolverCredencialesDesdeTp(tpParams);
+            prefijo = valor1(tpParams, PARAM_PREFIX, "SETP").toUpperCase();
+            proveedorCode = LaFacturaClient.PROVEEDOR;
+            configEfectiva = construirConfigSintetica(tpParams, prefijo);
+        } else {
+            if (legacyConfig == null) {
+                throw new IllegalStateException(
+                        "La facturación electrónica está pendiente de parametrización por soporte (DATOS_FACTURACION en tp_configuracion)");
+            }
+            if (!Boolean.TRUE.equals(legacyConfig.getHabilitado())) {
+                throw new IllegalStateException("La facturación electrónica no está habilitada para la empresa");
+            }
+            if (legacyConfig.getUsuarioApi() == null || legacyConfig.getUsuarioApi().isBlank()
+                    || legacyConfig.getClaveApiCifrada() == null) {
+                throw new IllegalStateException("Faltan credenciales de API de LaFactura.co en la configuración");
+            }
+            if (!tpParams.isEmpty()) {
+                validarCupoDisponible();
+            }
+            String urlApi = (legacyConfig.getUrlApi() == null || legacyConfig.getUrlApi().isBlank())
+                    ? defaultProviderUrl
+                    : legacyConfig.getUrlApi().trim();
+            String clavePlana = cryptoService.decrypt(legacyConfig.getClaveApiCifrada());
+            credenciales = new CredencialesProveedor(urlApi, legacyConfig.getUsuarioApi().trim(), clavePlana);
+            prefijo = legacyConfig.getPrefijoDefecto();
+            proveedorCode = legacyConfig.getProveedor();
+            configEfectiva = legacyConfig;
         }
 
         String correoDestino = factura.getCliente() != null ? factura.getCliente().getCorreo() : null;
@@ -262,12 +347,11 @@ public class FacturacionElectronicaService {
         List<VentaPago> pagosVenta = pagos.findAllByFacturaVenta_IdFacturaVenta(facturaVentaId);
 
         LocalDateTime ahora = LocalDateTime.now();
-        String prefijo = config.getPrefijoDefecto();
         DocumentoElectronico doc = existenteOpt.orElseGet(() -> {
             DocumentoElectronico nuevo = new DocumentoElectronico();
             nuevo.setFacturaVenta(factura);
             nuevo.setTipoDocumentoElectronico(TIPO_FACTURA);
-            nuevo.setProveedor(config.getProveedor());
+            nuevo.setProveedor(proveedorCode);
             nuevo.setPrefijo(prefijo);
             nuevo.setNumeroInterno(extraerNumeroInterno(factura));
             nuevo.setIntentos(0);
@@ -282,23 +366,26 @@ public class FacturacionElectronicaService {
         doc = documentos.saveAndFlush(doc);
 
         LaFacturaRequest request = laFacturaMapper.construirFactura(
-                factura, lineas, taxesByLine, pagosVenta, config, doc.getPrefijo(), doc.getNumeroInterno());
-
-        String urlApi = (config.getUrlApi() == null || config.getUrlApi().isBlank())
-                ? defaultProviderUrl
-                : config.getUrlApi().trim();
-        String clavePlana = cryptoService.decrypt(config.getClaveApiCifrada());
+                factura,
+                lineas,
+                taxesByLine,
+                pagosVenta,
+                configEfectiva,
+                doc.getPrefijo(),
+                doc.getNumeroInterno(),
+                extraerValor1Map(tpParams));
 
         return new EnvioPreparado(
                 doc.getIdDocumentoElectronico(),
                 request,
-                new CredencialesProveedor(urlApi, config.getUsuarioApi().trim(), clavePlana),
+                credenciales,
                 null);
     }
 
     private DocumentoElectronicoResponse registrarResultadoEnvio(Long documentoId, ResultadoEnvioProveedor res) {
         DocumentoElectronico doc = documentos.findByIdForUpdate(documentoId)
                 .orElseThrow(() -> new NoSuchElementException("No existe documento electrónico " + documentoId));
+        boolean yaEraAceptada = "ACEPTADA".equals(doc.getEstado());
         LocalDateTime ahora = LocalDateTime.now();
         doc.setIntentos((doc.getIntentos() == null ? 0 : doc.getIntentos()) + 1);
         doc.setUltimoEnvioEn(ahora);
@@ -315,6 +402,9 @@ public class FacturacionElectronicaService {
         if (res.aceptada()) {
             doc.setEstado("ACEPTADA");
             doc.setAceptadoEn(ahora);
+            if (!yaEraAceptada) {
+                incrementarFacturasEmitidas();
+            }
         } else if (res.errorConexion()) {
             doc.setEstado("ERROR_CONEXION");
         } else {
@@ -332,6 +422,10 @@ public class FacturacionElectronicaService {
         if (doc.getTascode() == null || doc.getTascode().isBlank()) {
             throw new IllegalStateException("El documento aún no tiene tascode asignado por el proveedor para verificar estado");
         }
+        Map<String, TpConfiguracion> tpParams = cargarParametrosTp();
+        if (!tpParams.isEmpty() && tieneCredencialesTp(tpParams)) {
+            return new VerificacionPreparada(doc.getTascode(), resolverCredencialesDesdeTp(tpParams));
+        }
         ConfiguracionFacturacionElectronica config = configuraciones
                 .findByEmpresa_IdEmpresa(actor.getEmpresa().getIdEmpresa())
                 .orElseThrow(() -> new IllegalStateException("La empresa no tiene configuración de facturación electrónica"));
@@ -345,6 +439,7 @@ public class FacturacionElectronicaService {
     private DocumentoElectronicoResponse registrarResultadoVerificacion(Long documentoId, ResultadoEstadoProveedor res) {
         DocumentoElectronico doc = documentos.findByIdForUpdate(documentoId)
                 .orElseThrow(() -> new NoSuchElementException("No existe documento electrónico " + documentoId));
+        boolean yaEraAceptada = "ACEPTADA".equals(doc.getEstado());
         LocalDateTime ahora = LocalDateTime.now();
         doc.setCodigoRespuesta(res.codigoRespuesta());
         doc.setMensajeRespuesta(res.mensajeRespuesta());
@@ -356,6 +451,9 @@ public class FacturacionElectronicaService {
         if (res.aceptada()) {
             doc.setEstado("ACEPTADA");
             if (doc.getAceptadoEn() == null) doc.setAceptadoEn(ahora);
+            if (!yaEraAceptada) {
+                incrementarFacturasEmitidas();
+            }
         } else if (res.rechazada()) {
             doc.setEstado("RECHAZADA");
         } else if (res.errorConexion()) {
@@ -363,6 +461,179 @@ public class FacturacionElectronicaService {
         }
         doc.setActualizadoEn(ahora);
         return mapearDocumento(documentos.save(doc));
+    }
+
+    private Map<String, TpConfiguracion> cargarParametrosTp() {
+        if (tpConfiguraciones == null) {
+            return Map.of();
+        }
+        List<TpConfiguracion> activos = tpConfiguraciones.findAllByActivoTrue();
+        if (activos == null || activos.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, TpConfiguracion> map = new LinkedHashMap<>();
+        for (TpConfiguracion param : activos) {
+            if (param.getDescripcionParametro() != null && !param.getDescripcionParametro().isBlank()) {
+                map.put(param.getDescripcionParametro().trim(), param);
+            }
+        }
+        return map;
+    }
+
+    private Map<String, String> extraerValor1Map(Map<String, TpConfiguracion> tpParams) {
+        if (tpParams == null || tpParams.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> values = new LinkedHashMap<>();
+        for (Map.Entry<String, TpConfiguracion> entry : tpParams.entrySet()) {
+            String v1 = entry.getValue().getValor1();
+            if (v1 != null && !v1.isBlank()) {
+                values.put(entry.getKey(), v1.trim());
+            }
+        }
+        return values;
+    }
+
+    private boolean tieneCredencialesTp(Map<String, TpConfiguracion> tpParams) {
+        TpConfiguracion datos = tpParams.get(PARAM_DATOS_FACTURACION);
+        return datos != null
+                && datos.getValor1() != null && !datos.getValor1().isBlank()
+                && datos.getValor2() != null && !datos.getValor2().isBlank();
+    }
+
+    private CredencialesProveedor resolverCredencialesDesdeTp(Map<String, TpConfiguracion> tpParams) {
+        TpConfiguracion datos = tpParams.get(PARAM_DATOS_FACTURACION);
+        if (datos == null || datos.getValor1() == null || datos.getValor1().isBlank()
+                || datos.getValor2() == null || datos.getValor2().isBlank()) {
+            throw new IllegalStateException("Faltan credenciales DATOS_FACTURACION en tp_configuracion");
+        }
+        String urlApi = valor1(tpParams, PARAM_API_URL, defaultProviderUrl);
+        String usuarioApi = datos.getValor1().trim();
+        String rawPass = datos.getValor2().trim();
+        String clavePlana = rawPass.startsWith("v1:") ? cryptoService.decrypt(rawPass) : rawPass;
+        return new CredencialesProveedor(urlApi, usuarioApi, clavePlana);
+    }
+
+    private ConfiguracionFacturacionElectronica construirConfigSintetica(
+            Map<String, TpConfiguracion> tpParams, String prefijo) {
+        ConfiguracionFacturacionElectronica cfg = new ConfiguracionFacturacionElectronica();
+        cfg.setProveedor(LaFacturaClient.PROVEEDOR);
+        cfg.setPrefijoDefecto(prefijo);
+        cfg.setCiudadDefecto(valor1(tpParams, PARAM_CUSTOMER_CITY, "No Reporta"));
+        cfg.setCodigoMunicipioDefecto(valor1(tpParams, PARAM_CUSTOMER_SUBENTITY, "11001"));
+        cfg.setNotaDefecto(valor1(tpParams, PARAM_NOTE2, null));
+        return cfg;
+    }
+
+    private ConfiguracionFacturacionResponse construirRespuestaDesdeTp(
+            Long empresaId, Map<String, TpConfiguracion> tpParams) {
+        String prefijo = valor1(tpParams, PARAM_PREFIX, "SETP").toUpperCase();
+        String ambiente = valor1(tpParams, PARAM_AMBIENTE,
+                "SETP".equalsIgnoreCase(prefijo) ? "PRUEBAS" : "PRODUCCION").toUpperCase();
+        boolean tieneCredenciales = tieneCredencialesTp(tpParams);
+        boolean habilitadoFlag = parseBoolean(valor1(tpParams, PARAM_HABILITADO, null), true);
+        boolean habilitado = tieneCredenciales && habilitadoFlag;
+        boolean envioAutomatico = parseBoolean(valor1(tpParams, PARAM_ENVIO_AUTOMATICO, null), true);
+        String ciudad = valor1(tpParams, PARAM_CUSTOMER_CITY, "No Reporta");
+        String municipio = valor1(tpParams, PARAM_CUSTOMER_SUBENTITY, "11001");
+        String nota = valor1(tpParams, PARAM_NOTE2, null);
+
+        Long limite = null;
+        Long emitidas = null;
+        Long disponibles = null;
+        TpConfiguracion cupo = tpParams.get(PARAM_FACTURAS_DISPONIBLES);
+        if (cupo != null) {
+            limite = parseLongSafe(cupo.getValor1(), null);
+            emitidas = parseLongSafe(cupo.getValor2(), 0L);
+            if (limite != null && emitidas != null) {
+                disponibles = Math.max(0L, limite - emitidas);
+            }
+        }
+
+        // Nunca se exponen urlApi ni usuarioApi cuando la parametrización técnica reside en tp_configuracion.
+        return new ConfiguracionFacturacionResponse(
+                null,
+                empresaId,
+                LaFacturaClient.PROVEEDOR,
+                ambiente,
+                null,
+                null,
+                tieneCredenciales,
+                prefijo,
+                ciudad,
+                municipio,
+                nota,
+                habilitado,
+                envioAutomatico,
+                limite,
+                emitidas,
+                disponibles,
+                ORIGEN_TP_CONFIGURACION);
+    }
+
+    private void guardarParametroTp(String key, String valor1) {
+        if (tpConfiguraciones == null) return;
+        TpConfiguracion entity = tpConfiguraciones.findByDescripcionParametro(key)
+                .orElseGet(() -> {
+                    TpConfiguracion nuevo = new TpConfiguracion();
+                    nuevo.setDescripcionParametro(key);
+                    nuevo.setActivo(Boolean.TRUE);
+                    nuevo.setFechaCreacion(LocalDateTime.now());
+                    return nuevo;
+                });
+        entity.setValor1(valor1);
+        entity.setActivo(Boolean.TRUE);
+        entity.setFechaModificacion(LocalDateTime.now());
+        tpConfiguraciones.save(entity);
+    }
+
+    private void validarCupoDisponible() {
+        if (tpConfiguraciones == null) return;
+        Optional<TpConfiguracion> cupoOpt = tpConfiguraciones.findByDescripcionParametroForUpdate(PARAM_FACTURAS_DISPONIBLES);
+        if (cupoOpt.isEmpty()) return;
+        TpConfiguracion cupo = cupoOpt.get();
+        Long limite = parseLongSafe(cupo.getValor1(), null);
+        Long emitidas = parseLongSafe(cupo.getValor2(), 0L);
+        if (limite != null && emitidas != null && emitidas >= limite) {
+            throw new IllegalStateException(
+                    "Se alcanzó el límite de facturas electrónicas disponibles (" + emitidas + "/" + limite
+                            + "). Contacta a soporte para ampliar el cupo.");
+        }
+    }
+
+    private void incrementarFacturasEmitidas() {
+        if (tpConfiguraciones == null) return;
+        tpConfiguraciones.findByDescripcionParametroForUpdate(PARAM_FACTURAS_DISPONIBLES).ifPresent(cupo -> {
+            long emitidas = parseLongSafe(cupo.getValor2(), 0L);
+            cupo.setValor2(String.valueOf(emitidas + 1L));
+            cupo.setFechaModificacion(LocalDateTime.now());
+            tpConfiguraciones.save(cupo);
+        });
+    }
+
+    private String valor1(Map<String, TpConfiguracion> tpParams, String key, String fallback) {
+        TpConfiguracion param = tpParams.get(key);
+        if (param == null || param.getValor1() == null || param.getValor1().isBlank()) {
+            return fallback;
+        }
+        return param.getValor1().trim();
+    }
+
+    private boolean parseBoolean(String value, boolean fallback) {
+        if (value == null || value.isBlank()) return fallback;
+        String norm = value.trim().toLowerCase(Locale.ROOT);
+        if ("true".equals(norm) || "1".equals(norm) || "si".equals(norm)) return true;
+        if ("false".equals(norm) || "0".equals(norm) || "no".equals(norm)) return false;
+        return fallback;
+    }
+
+    private Long parseLongSafe(String value, Long fallback) {
+        if (value == null || value.isBlank()) return fallback;
+        try {
+            return Long.parseLong(value.trim());
+        } catch (NumberFormatException ex) {
+            return fallback;
+        }
     }
 
     private String extraerNumeroInterno(FacturaVenta factura) {
@@ -426,7 +697,11 @@ public class FacturacionElectronicaService {
                 c.getCodigoMunicipioDefecto(),
                 c.getNotaDefecto(),
                 Boolean.TRUE.equals(c.getHabilitado()),
-                Boolean.TRUE.equals(c.getEnvioAutomatico()));
+                Boolean.TRUE.equals(c.getEnvioAutomatico()),
+                null,
+                null,
+                null,
+                ORIGEN_CONFIGURACION_EMPRESA);
     }
 
     private DocumentoElectronicoResponse mapearDocumento(DocumentoElectronico d) {

@@ -52,7 +52,7 @@ public interface FacturaVentaRepository extends JpaRepository<FacturaVenta, Long
     }
 
     interface VentaDiariaProjection {
-        java.sql.Date getFecha();
+        java.time.LocalDate getFecha();
         java.math.BigDecimal getTotal();
         Long getTransacciones();
     }

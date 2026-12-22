@@ -32,7 +32,20 @@ public class LaFacturaMapper {
             ConfiguracionFacturacionElectronica config,
             String prefijo,
             String numeroInterno) {
+        return construirFactura(factura, lineas, impuestosPorLinea, pagos, config, prefijo, numeroInterno, Map.of());
+    }
 
+    public LaFacturaRequest construirFactura(
+            FacturaVenta factura,
+            List<DetalleFacturaVenta> lineas,
+            Map<Long, List<DetalleVentaImpuesto>> impuestosPorLinea,
+            List<VentaPago> pagos,
+            ConfiguracionFacturacionElectronica config,
+            String prefijo,
+            String numeroInterno,
+            Map<String, String> parametrosTp) {
+
+        Map<String, String> tp = parametrosTp == null ? Map.of() : parametrosTp;
         ZonedDateTime emision = ZonedDateTime.now(BOGOTA);
         String fecha = emision.format(DATE_FMT);
         String hora = emision.format(TIME_FMT);
@@ -40,10 +53,15 @@ public class LaFacturaMapper {
         boolean esCredito = pagos.stream()
                 .filter(p -> "CONFIRMADO".equalsIgnoreCase(p.getEstado()))
                 .anyMatch(p -> "CREDITO_CLIENTE".equalsIgnoreCase(p.getMedioPago().getCodigo()));
-        String paymentType = esCredito ? "2" : "1";
-        String paymentCode = resolverCodigoMedioPago(pagos);
+        String defaultPaymentType = param(tp, "lafactura.invoice.paymentType", "1");
+        String paymentType = esCredito ? "2" : defaultPaymentType;
+        String defaultPaymentCode = param(tp, "lafactura.invoice.paymentCode", "10");
+        String paymentCode = resolverCodigoMedioPago(pagos, defaultPaymentCode);
 
-        LaFacturaCustomer customer = construirCliente(factura, config);
+        LaFacturaCustomer customer = construirCliente(factura, config, tp);
+
+        String defaultBrand = param(tp, "lafactura.item.defaultBrand", "Genérica");
+        String defaultModel = param(tp, "lafactura.item.defaultModel", "Estándar");
 
         BigDecimal totalAmount = BigDecimal.ZERO;
         BigDecimal discountAmount = BigDecimal.ZERO;
@@ -74,16 +92,18 @@ public class LaFacturaMapper {
                         fmt(descuentoLinea)));
             }
 
-            List<LaFacturaTax> laFacturaTaxes = taxesLinea.isEmpty() ? null : taxesLinea.stream()
+            List<LaFacturaTax> filtrados = taxesLinea.stream()
+                    .filter(t -> !esImpuestoExcluido(t.getCodigoImpuestoSnapshot()))
                     .map(t -> new LaFacturaTax(
                             mapearCodigoImpuestoDian(t.getCodigoImpuestoSnapshot()),
                             fmt(money(t.getValorImpuesto())),
                             fmt(t.getTarifaSnapshot() == null ? BigDecimal.ZERO : t.getTarifaSnapshot())))
                     .toList();
+            List<LaFacturaTax> laFacturaTaxes = filtrados.isEmpty() ? null : filtrados;
 
             String marca = linea.getProducto() != null && linea.getProducto().getMarca() != null
-                    ? limpiar(linea.getProducto().getMarca().getDescripcion(), "Sin marca")
-                    : "Sin marca";
+                    ? limpiar(linea.getProducto().getMarca().getDescripcion(), defaultBrand)
+                    : defaultBrand;
 
             items.add(new LaFacturaItem(
                     fmt(qty),
@@ -91,7 +111,7 @@ public class LaFacturaMapper {
                     fmt(baseNeta),
                     limpiar(linea.getDescripcionSnapshot(), "Producto"),
                     marca,
-                    "POS",
+                    defaultModel,
                     limpiar(linea.getSkuSnapshot(), "SKU"),
                     allowances,
                     laFacturaTaxes));
@@ -108,8 +128,10 @@ public class LaFacturaMapper {
                 fmt(taxAmount),
                 fmt(payAmount));
 
-        String nota1 = limpiar(config.getNotaDefecto(), "Factura de venta " + factura.getConsecutivo());
-        String nota2 = "Consecutivo POS: " + factura.getConsecutivo();
+        String notaConfig = config != null ? config.getNotaDefecto() : null;
+        String notaTp = param(tp, "lafactura.invoice.note2", null);
+        String nota1 = limpiar(notaConfig != null ? notaConfig : notaTp, "Factura de venta " + factura.getConsecutivo());
+        String nota2 = limpiar(notaTp, "Consecutivo POS: " + factura.getConsecutivo());
 
         LaFacturaInvoice invoice = new LaFacturaInvoice(
                 prefijo,
@@ -128,30 +150,39 @@ public class LaFacturaMapper {
         return new LaFacturaRequest(invoice);
     }
 
-    private LaFacturaCustomer construirCliente(FacturaVenta factura, ConfiguracionFacturacionElectronica config) {
+    private LaFacturaCustomer construirCliente(
+            FacturaVenta factura,
+            ConfiguracionFacturacionElectronica config,
+            Map<String, String> tp) {
         Cliente cliente = factura.getCliente();
-        String tipoDoc = cliente != null && cliente.getTipoDocumento() != null
+        String defaultDocType = param(tp, "lafactura.customer.documentType", "13");
+        String tipoDoc = cliente != null && cliente.getTipoDocumento() != null && !cliente.getTipoDocumento().isBlank()
                 ? cliente.getTipoDocumento()
-                : "CC";
+                : defaultDocType;
         String dianDocType = mapearTipoDocumentoDian(tipoDoc);
-        String additionalAccountId = "31".equals(dianDocType) ? "1" : "2";
+        String defaultAccountId = param(tp, "lafactura.customer.additionalAccountID", "2");
+        String additionalAccountId = "31".equals(dianDocType) ? "1" : defaultAccountId;
         String numeroDoc = limpiar(
                 cliente != null && cliente.getNumeroDocumento() != null
                         ? cliente.getNumeroDocumento()
                         : factura.getNumeroDocumentoCliente(),
-                "222222222222");
+                param(tp, "lafactura.customer.documentNumber", "222222222222"));
         String nombre = limpiar(
                 cliente != null && cliente.getNombre() != null
                         ? cliente.getNombre()
                         : factura.getNombreClienteSnapshot(),
-                "Consumidor Final");
+                param(tp, "lafactura.customer.name", "Consumidor Final"));
         String correo = cliente != null && cliente.getCorreo() != null && !cliente.getCorreo().isBlank()
                 ? cliente.getCorreo().trim()
-                : null;
-        String direccion = cliente != null ? limpiar(cliente.getDireccion(), "Sin dirección") : "Sin dirección";
-        String telefono = cliente != null ? limpiar(cliente.getTelefono(), "0000000") : "0000000";
-        String ciudad = limpiar(config.getCiudadDefecto(), "Bogotá D.C.");
-        String codigoMunicipio = limpiar(config.getCodigoMunicipioDefecto(), "11001");
+                : param(tp, "lafactura.customer.email", null);
+        String defaultAddress = param(tp, "lafactura.customer.addressLine", "Calle 1 # 1-1");
+        String direccion = cliente != null ? limpiar(cliente.getDireccion(), defaultAddress) : defaultAddress;
+        String defaultPhone = param(tp, "lafactura.customer.telephone", "00000000");
+        String telefono = cliente != null ? limpiar(cliente.getTelefono(), defaultPhone) : defaultPhone;
+        String ciudadConfig = config != null ? config.getCiudadDefecto() : null;
+        String municipioConfig = config != null ? config.getCodigoMunicipioDefecto() : null;
+        String ciudad = limpiar(ciudadConfig, param(tp, "lafactura.customer.city", "No Reporta"));
+        String codigoMunicipio = limpiar(municipioConfig, param(tp, "lafactura.customer.countrySubentity", "11001"));
 
         return new LaFacturaCustomer(
                 additionalAccountId,
@@ -194,6 +225,11 @@ public class LaFacturaMapper {
         };
     }
 
+    public boolean esImpuestoExcluido(String codigoImpuesto) {
+        if (codigoImpuesto == null || codigoImpuesto.isBlank()) return false;
+        return codigoImpuesto.trim().toUpperCase().contains("EXCLUIDO");
+    }
+
     public String mapearCodigoImpuestoDian(String codigoImpuesto) {
         if (codigoImpuesto == null || codigoImpuesto.isBlank()) return "01";
         String norm = codigoImpuesto.trim().toUpperCase();
@@ -205,12 +241,18 @@ public class LaFacturaMapper {
         return "01";
     }
 
-    private String resolverCodigoMedioPago(List<VentaPago> pagos) {
+    private String resolverCodigoMedioPago(List<VentaPago> pagos, String fallbackCode) {
         return pagos.stream()
                 .filter(p -> "CONFIRMADO".equalsIgnoreCase(p.getEstado()))
                 .findFirst()
                 .map(p -> mapearCodigoMedioPagoDian(p.getMedioPago().getCodigo()))
-                .orElse("10");
+                .orElse(fallbackCode);
+    }
+
+    private String param(Map<String, String> tp, String key, String fallback) {
+        if (tp == null) return fallback;
+        String val = tp.get(key);
+        return val == null || val.isBlank() ? fallback : val.trim();
     }
 
     private BigDecimal money(BigDecimal value) {

@@ -50,6 +50,13 @@ public class ProductoPresentacionService {
         Producto producto = producto(productoId);
         if (requests == null) return;
         requests.forEach(this::validar);
+        java.util.Set<String> nombresVistos = new java.util.HashSet<>();
+        for (PresentacionRequest request : requests) {
+            String norm = request.nombre().trim().toLowerCase();
+            if (!nombresVistos.add(norm)) {
+                throw new IllegalArgumentException("No puedes repetir el nombre de presentación en el producto: " + request.nombre().trim());
+            }
+        }
         presentaciones.findAllByProducto_IdProducto(productoId).forEach(p -> p.setActivo(false));
         for (PresentacionRequest request : requests) {
             ProductoPresentacion presentacion = presentaciones.findByProducto_IdProductoAndNombreIgnoreCase(productoId, request.nombre().trim())

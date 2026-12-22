@@ -29,6 +29,8 @@ public class Inventario {
     private Bodega bodega;
     @Column(name = "unidades_disponibles", precision = 18, scale = 3, nullable = false)
     private BigDecimal unidadesDisponibles;
+    @Column(name = "unidades_reservadas", precision = 18, scale = 3, nullable = false)
+    private BigDecimal unidadesReservadas = new BigDecimal("0.000");
     @Column(name = "costo_promedio", precision = 18, scale = 4, nullable = false)
     private BigDecimal costoPromedio;
     @Column(name = "actualizado_en", nullable = false)

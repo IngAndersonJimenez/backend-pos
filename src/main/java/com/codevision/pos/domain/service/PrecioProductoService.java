@@ -11,6 +11,7 @@ import com.codevision.pos.domain.service.dto.producto.PrecioProductoResponse;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Optional;
@@ -29,8 +30,23 @@ public class PrecioProductoService {
     public PrecioProductoResponse registrar(Long productoId, PrecioProductoRequest request, Long usuarioId) {
         validar(request);
         Producto producto = productos.findById(productoId).orElseThrow(() -> new NoSuchElementException("No existe producto " + productoId));
-        LocalDateTime ahora = LocalDateTime.now();
-        precios.findVigentes(productoId, ahora).forEach(precio -> precio.setFechaFin(ahora));
+        LocalDateTime ahora = LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS);
+        List<ProductoPrecioHistorial> abiertos = precios.findByProducto_IdProductoAndFechaFinIsNull(productoId);
+        List<ProductoPrecioHistorial> vigentes = precios.findVigentes(productoId, ahora);
+        java.util.Set<ProductoPrecioHistorial> aCerrar = new java.util.LinkedHashSet<>();
+        if (abiertos != null) aCerrar.addAll(abiertos);
+        if (vigentes != null) aCerrar.addAll(vigentes);
+        for (ProductoPrecioHistorial anterior : aCerrar) {
+            LocalDateTime cierre = anterior.getFechaInicio() != null && anterior.getFechaInicio().isAfter(ahora)
+                    ? anterior.getFechaInicio()
+                    : ahora;
+            anterior.setFechaFin(cierre);
+            precios.save(anterior);
+        }
+        if (!aCerrar.isEmpty()) {
+            // Fuerza el UPDATE (fecha_fin != NULL) antes del INSERT para respetar uk_producto_precio_vigente en MySQL
+            precios.flush();
+        }
         ProductoPrecioHistorial precio = new ProductoPrecioHistorial();
         precio.setProducto(producto); precio.setPrecioVenta(request.precioVenta());
         precio.setPrecioCompraReferencia(request.precioCompraReferencia()); precio.setFechaInicio(ahora);

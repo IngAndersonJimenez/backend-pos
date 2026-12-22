@@ -41,6 +41,8 @@ public class Producto {
     private Boolean permiteFraccion;
     @Column(name = "controla_vencimiento", nullable = false)
     private Boolean controlaVencimiento;
+    @Column(name = "es_compuesto", nullable = false)
+    private Boolean esCompuesto = Boolean.FALSE;
     @Column(name = "gramos_azucar", precision = 10, scale = 3, nullable = true)
     private BigDecimal gramosAzucar;
     @Column(name = "activo", nullable = false)

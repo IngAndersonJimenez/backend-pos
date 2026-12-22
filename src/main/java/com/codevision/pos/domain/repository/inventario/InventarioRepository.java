@@ -36,8 +36,8 @@ public interface InventarioRepository extends JpaRepository<Inventario, Long> {
                    or lower(p.descripcion) like lower(concat('%', :q, '%'))
                    or lower(coalesce(p.nombreFactura, '')) like lower(concat('%', :q, '%')))
               and (:soloConStock is null
-                   or (:soloConStock = true and i.unidadesDisponibles > 0)
-                   or (:soloConStock = false and i.unidadesDisponibles <= 0))
+                   or (:soloConStock = true and (i.unidadesDisponibles > 0 or i.unidadesReservadas > 0))
+                   or (:soloConStock = false and i.unidadesDisponibles <= 0 and i.unidadesReservadas <= 0))
             order by p.descripcion asc
             """,
            countQuery = """
@@ -49,8 +49,8 @@ public interface InventarioRepository extends JpaRepository<Inventario, Long> {
                    or lower(p.descripcion) like lower(concat('%', :q, '%'))
                    or lower(coalesce(p.nombreFactura, '')) like lower(concat('%', :q, '%')))
               and (:soloConStock is null
-                   or (:soloConStock = true and i.unidadesDisponibles > 0)
-                   or (:soloConStock = false and i.unidadesDisponibles <= 0))
+                   or (:soloConStock = true and (i.unidadesDisponibles > 0 or i.unidadesReservadas > 0))
+                   or (:soloConStock = false and i.unidadesDisponibles <= 0 and i.unidadesReservadas <= 0))
             """)
     Page<Inventario> buscarPorBodega(@Param("bodegaId") Long bodegaId,
                                      @Param("q") String q,
@@ -66,4 +66,74 @@ public interface InventarioRepository extends JpaRepository<Inventario, Long> {
               and i.unidadesDisponibles <= 0
             """)
     long contarSinStockPorEmpresa(@Param("empresaId") Long empresaId);
+
+    boolean existsByProducto_IdProductoAndUnidadesDisponiblesGreaterThan(Long productoId, java.math.BigDecimal min);
+
+    boolean existsByProducto_IdProductoAndUnidadesReservadasGreaterThan(Long productoId, java.math.BigDecimal min);
+
+    interface ProductoReposicionProjection {
+        Long getProductoId();
+        String getSku();
+        String getDescripcion();
+        Long getBodegaId();
+        String getBodegaNombre();
+        java.math.BigDecimal getStockActual();
+        java.math.BigDecimal getStockMinimo();
+        java.math.BigDecimal getStockMaximo();
+        java.math.BigDecimal getUnidadesVendidasPeriodo();
+    }
+
+    @Query(value = """
+            SELECT p.id_producto AS productoId,
+                   p.sku AS sku,
+                   p.descripcion AS descripcion,
+                   b.id_bodega AS bodegaId,
+                   b.nombre AS bodegaNombre,
+                   i.unidades_disponibles AS stockActual,
+                   GREATEST(COALESCE(pa.punto_reorden, 0), COALESCE(pa.stock_minimo, 0)) AS stockMinimo,
+                   pa.stock_maximo AS stockMaximo,
+                   COALESCE(v.vendidas, 0) AS unidadesVendidasPeriodo
+            FROM inventario i
+            JOIN producto p ON p.id_producto = i.id_producto
+            JOIN bodega b ON b.id_bodega = i.id_bodega
+            JOIN sucursal s ON s.id_sucursal = b.id_sucursal
+            LEFT JOIN producto_abastecimiento pa
+              ON pa.id_producto = i.id_producto AND pa.id_bodega = i.id_bodega
+            LEFT JOIN (
+                SELECT d.id_producto, COALESCE(SUM(d.cantidad_base), 0) AS vendidas
+                FROM detalle_factura_venta d
+                JOIN factura_venta f ON f.id_factura_venta = d.id_factura_venta
+                JOIN sucursal s2 ON s2.id_sucursal = f.id_sucursal
+                WHERE s2.id_empresa = :empresaId
+                  AND f.estado = 'PAGADA'
+                  AND f.fecha_venta >= :desde
+                  AND f.fecha_venta <= :hasta
+                GROUP BY d.id_producto
+            ) v ON v.id_producto = i.id_producto
+            WHERE s.id_empresa = :empresaId
+              AND b.activo = 1
+              AND p.activo = 1
+              AND (
+                    i.unidades_disponibles <= 0
+                    OR (
+                        GREATEST(COALESCE(pa.punto_reorden, 0), COALESCE(pa.stock_minimo, 0)) > 0
+                        AND i.unidades_disponibles <= GREATEST(COALESCE(pa.punto_reorden, 0), COALESCE(pa.stock_minimo, 0))
+                    )
+                  )
+            ORDER BY COALESCE(v.vendidas, 0) DESC,
+                     CASE
+                         WHEN i.unidades_disponibles <= 0
+                              AND GREATEST(COALESCE(pa.punto_reorden, 0), COALESCE(pa.stock_minimo, 0)) > 0 THEN 0
+                         WHEN GREATEST(COALESCE(pa.punto_reorden, 0), COALESCE(pa.stock_minimo, 0)) > 0 THEN 1
+                         ELSE 2
+                     END ASC,
+                     (GREATEST(COALESCE(pa.punto_reorden, 0), COALESCE(pa.stock_minimo, 0)) - i.unidades_disponibles) DESC,
+                     i.unidades_disponibles ASC,
+                     p.descripcion ASC
+            LIMIT :limite
+            """, nativeQuery = true)
+    java.util.List<ProductoReposicionProjection> topProductosPorReponer(@Param("empresaId") Long empresaId,
+                                                                        @Param("desde") java.time.LocalDateTime desde,
+                                                                        @Param("hasta") java.time.LocalDateTime hasta,
+                                                                        @Param("limite") int limite);
 }

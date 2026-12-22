@@ -4,6 +4,7 @@ import com.codevision.pos.domain.entity.catalogo.Marca;
 import com.codevision.pos.domain.entity.catalogo.Producto;
 import com.codevision.pos.domain.entity.facturacion.ConfiguracionFacturacionElectronica;
 import com.codevision.pos.domain.entity.facturacion.DocumentoElectronico;
+import com.codevision.pos.domain.entity.facturacion.TpConfiguracion;
 import com.codevision.pos.domain.entity.organizacion.Empresa;
 import com.codevision.pos.domain.entity.organizacion.Sucursal;
 import com.codevision.pos.domain.entity.organizacion.Usuario;
@@ -15,6 +16,7 @@ import com.codevision.pos.domain.entity.ventas.DetalleVentaImpuesto;
 import com.codevision.pos.domain.entity.ventas.FacturaVenta;
 import com.codevision.pos.domain.repository.facturacion.ConfiguracionFacturacionElectronicaRepository;
 import com.codevision.pos.domain.repository.facturacion.DocumentoElectronicoRepository;
+import com.codevision.pos.domain.repository.facturacion.TpConfiguracionRepository;
 import com.codevision.pos.domain.repository.organizacion.UsuarioRepository;
 import com.codevision.pos.domain.repository.pagos.VentaPagoRepository;
 import com.codevision.pos.domain.repository.ventas.DetalleFacturaVentaRepository;
@@ -25,6 +27,7 @@ import com.codevision.pos.domain.service.dto.facturacion.ConfiguracionFacturacio
 import com.codevision.pos.domain.service.dto.facturacion.DocumentoElectronicoResponse;
 import com.codevision.pos.domain.service.facturacion.CredentialCryptoService;
 import com.codevision.pos.domain.service.facturacion.ProveedorFacturacionElectronica;
+import com.codevision.pos.domain.service.facturacion.ProveedorFacturacionElectronica.CredencialesProveedor;
 import com.codevision.pos.domain.service.facturacion.ProveedorFacturacionElectronica.ResultadoEnvioProveedor;
 import com.codevision.pos.domain.service.facturacion.ProveedorFacturacionElectronica.ResultadoEstadoProveedor;
 import com.codevision.pos.domain.service.facturacion.lafactura.LaFacturaMapper;
@@ -32,6 +35,7 @@ import com.codevision.pos.domain.service.facturacion.lafactura.LaFacturaPayloads
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -53,6 +57,7 @@ import static org.mockito.Mockito.*;
 class FacturacionElectronicaTest {
 
     @Mock private ConfiguracionFacturacionElectronicaRepository configuraciones;
+    @Mock private TpConfiguracionRepository tpConfiguraciones;
     @Mock private DocumentoElectronicoRepository documentos;
     @Mock private FacturaVentaRepository facturas;
     @Mock private DetalleFacturaVentaRepository detalles;
@@ -63,6 +68,7 @@ class FacturacionElectronicaTest {
 
     private CredentialCryptoService crypto;
     private LaFacturaMapper mapper;
+    private TransactionTemplate txTemplate;
     private FacturacionElectronicaService service;
 
     @BeforeEach
@@ -71,7 +77,7 @@ class FacturacionElectronicaTest {
         mapper = new LaFacturaMapper();
         PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
         lenient().when(txManager.getTransaction(any())).thenAnswer(inv -> new SimpleTransactionStatus());
-        TransactionTemplate txTemplate = new TransactionTemplate(txManager);
+        txTemplate = new TransactionTemplate(txManager);
 
         service = new FacturacionElectronicaService(
                 configuraciones, documentos, facturas, detalles, detalleImpuestos, pagos,
@@ -157,6 +163,120 @@ class FacturacionElectronicaTest {
         assertThat(req.invoice().items().get(0).total()).isEqualTo("96000.00");
         assertThat(req.invoice().items().get(0).allowance()).hasSize(1);
         assertThat(req.invoice().items().get(0).taxes().get(0).id()).isEqualTo("01");
+    }
+
+    @Test
+    void laFacturaMapperReportaIvaExentoCeroYOmiteIvaExcluidoEnDian() {
+        FacturaVenta factura = new FacturaVenta();
+        factura.setIdFacturaVenta(11L);
+        factura.setConsecutivo("FE-11");
+
+        DetalleFacturaVenta lineaExenta = new DetalleFacturaVenta();
+        lineaExenta.setIdDetalleVenta(101L);
+        lineaExenta.setSkuSnapshot("SKU-EXENTO");
+        lineaExenta.setDescripcionSnapshot("Huevos AA x30");
+        lineaExenta.setCantidadBase(BigDecimal.ONE);
+        lineaExenta.setDescuento(BigDecimal.ZERO);
+        lineaExenta.setImpuestoTotal(BigDecimal.ZERO);
+        lineaExenta.setTotal(new BigDecimal("18000.00"));
+
+        DetalleVentaImpuesto taxExento = new DetalleVentaImpuesto();
+        taxExento.setDetalleVenta(lineaExenta);
+        taxExento.setCodigoImpuestoSnapshot("IVA0");
+        taxExento.setTarifaSnapshot(BigDecimal.ZERO);
+        taxExento.setValorImpuesto(BigDecimal.ZERO);
+
+        DetalleFacturaVenta lineaExcluida = new DetalleFacturaVenta();
+        lineaExcluida.setIdDetalleVenta(102L);
+        lineaExcluida.setSkuSnapshot("SKU-EXCL");
+        lineaExcluida.setDescripcionSnapshot("Plátano verde kg");
+        lineaExcluida.setCantidadBase(BigDecimal.ONE);
+        lineaExcluida.setDescuento(BigDecimal.ZERO);
+        lineaExcluida.setImpuestoTotal(BigDecimal.ZERO);
+        lineaExcluida.setTotal(new BigDecimal("4500.00"));
+
+        DetalleVentaImpuesto taxExcluido = new DetalleVentaImpuesto();
+        taxExcluido.setDetalleVenta(lineaExcluida);
+        taxExcluido.setCodigoImpuestoSnapshot("IVA_EXCLUIDO");
+        taxExcluido.setTarifaSnapshot(BigDecimal.ZERO);
+        taxExcluido.setValorImpuesto(BigDecimal.ZERO);
+
+        LaFacturaRequest req = mapper.construirFactura(
+                factura,
+                List.of(lineaExenta, lineaExcluida),
+                Map.of(101L, List.of(taxExento), 102L, List.of(taxExcluido)),
+                List.of(),
+                null,
+                "FESP",
+                "11",
+                Map.of());
+
+        assertThat(req.invoice().items()).hasSize(2);
+        // IVA Exento 0% sí se reporta como tributo DIAN 01 con tarifa 0.00
+        assertThat(req.invoice().items().get(0).taxes()).hasSize(1);
+        assertThat(req.invoice().items().get(0).taxes().get(0).id()).isEqualTo("01");
+        assertThat(req.invoice().items().get(0).taxes().get(0).percent()).isEqualTo("0.00");
+        // IVA Excluido NO causa impuesto y se omite del bloque taxes DIAN
+        assertThat(req.invoice().items().get(1).taxes()).isNull();
+    }
+
+    @Test
+    void laFacturaMapperMapeaIbua34EIcui35CorrectamenteParaDian() {
+        FacturaVenta factura = new FacturaVenta();
+        factura.setIdFacturaVenta(12L);
+        factura.setConsecutivo("FE-12");
+
+        DetalleFacturaVenta bebida = new DetalleFacturaVenta();
+        bebida.setIdDetalleVenta(201L);
+        bebida.setSkuSnapshot("SKU-BEB");
+        bebida.setDescripcionSnapshot("Gaseosa 600ml");
+        bebida.setCantidadBase(BigDecimal.ONE);
+        bebida.setDescuento(BigDecimal.ZERO);
+        bebida.setImpuestoTotal(new BigDecimal("978.00"));
+        bebida.setTotal(new BigDecimal("3978.00")); // 3000 + 570 (IVA19) + 408 (IBUA68)
+
+        DetalleVentaImpuesto taxIva = new DetalleVentaImpuesto();
+        taxIva.setDetalleVenta(bebida);
+        taxIva.setCodigoImpuestoSnapshot("IVA19");
+        taxIva.setTarifaSnapshot(new BigDecimal("19.0000"));
+        taxIva.setValorImpuesto(new BigDecimal("570.00"));
+
+        DetalleVentaImpuesto taxIbua = new DetalleVentaImpuesto();
+        taxIbua.setDetalleVenta(bebida);
+        taxIbua.setCodigoImpuestoSnapshot("IBUA68");
+        taxIbua.setTarifaSnapshot(new BigDecimal("68.0000"));
+        taxIbua.setValorImpuesto(new BigDecimal("408.00"));
+
+        DetalleFacturaVenta snack = new DetalleFacturaVenta();
+        snack.setIdDetalleVenta(202L);
+        snack.setSkuSnapshot("SKU-SNK");
+        snack.setDescripcionSnapshot("Papas ultraprocesadas");
+        snack.setCantidadBase(BigDecimal.ONE);
+        snack.setDescuento(BigDecimal.ZERO);
+        snack.setImpuestoTotal(new BigDecimal("1000.00"));
+        snack.setTotal(new BigDecimal("6000.00")); // 5000 + 1000 (ICUI20)
+
+        DetalleVentaImpuesto taxIcui = new DetalleVentaImpuesto();
+        taxIcui.setDetalleVenta(snack);
+        taxIcui.setCodigoImpuestoSnapshot("ICUI20");
+        taxIcui.setTarifaSnapshot(new BigDecimal("20.0000"));
+        taxIcui.setValorImpuesto(new BigDecimal("1000.00"));
+
+        LaFacturaRequest req = mapper.construirFactura(
+                factura,
+                List.of(bebida, snack),
+                Map.of(201L, List.of(taxIva, taxIbua), 202L, List.of(taxIcui)),
+                List.of(),
+                null,
+                "FESP",
+                "12",
+                Map.of());
+
+        assertThat(req.invoice().items().get(0).taxes()).extracting(t -> t.id()).containsExactly("01", "34");
+        assertThat(req.invoice().items().get(1).taxes()).extracting(t -> t.id()).containsExactly("35");
+        assertThat(req.invoice().amounts().totalAmount()).isEqualTo("8000.00");
+        assertThat(req.invoice().amounts().taxAmount()).isEqualTo("1978.00");
+        assertThat(req.invoice().amounts().payAmount()).isEqualTo("9978.00");
     }
 
     @Test
@@ -274,5 +394,170 @@ class FacturacionElectronicaTest {
 
         assertThat(verified.estado()).isEqualTo("ACEPTADA");
         assertThat(verified.cufe()).isEqualTo("CUFE-OK");
+    }
+
+    @Test
+    void consultarConfiguracionDesdeTpConfiguracionNoExponeCredencialesYCalculaCupo() {
+        FacturacionElectronicaService tpService = new FacturacionElectronicaService(
+                configuraciones, tpConfiguraciones, documentos, facturas, detalles, detalleImpuestos, pagos,
+                usuarios, crypto, mapper, proveedor, txTemplate,
+                "https://wrk.tas-la.com/facturacion.v30/invoice/"
+        );
+
+        Empresa empresa = new Empresa(); empresa.setIdEmpresa(1L);
+        Usuario actor = new Usuario(); actor.setIdUsuario(1L); actor.setEmpresa(empresa); actor.setActivo(true);
+        when(usuarios.findById(1L)).thenReturn(Optional.of(actor));
+        when(tpConfiguraciones.findAllByActivoTrue()).thenReturn(List.of(
+                tp("DATOS_FACTURACION", "usr-demo-soporte", "pwd-demo-soporte"),
+                tp("FACTURAS_DISPONIBLES", "10000", "154"),
+                tp("lafactura.invoice.prefix", "FESP", null),
+                tp("lafactura.invoice.note2", "Factura generada automáticamente", null),
+                tp("lafactura.envio.automatico", "true", null)
+        ));
+
+        ConfiguracionFacturacionResponse res = tpService.consultarConfiguracion(1L);
+
+        assertThat(res.origenConfiguracion()).isEqualTo("TP_CONFIGURACION");
+        assertThat(res.urlApi()).isNull();
+        assertThat(res.usuarioApi()).isNull();
+        assertThat(res.tieneClaveConfigurada()).isTrue();
+        assertThat(res.habilitado()).isTrue();
+        assertThat(res.ambiente()).isEqualTo("PRODUCCION");
+        assertThat(res.prefijoDefecto()).isEqualTo("FESP");
+        assertThat(res.notaDefecto()).isEqualTo("Factura generada automáticamente");
+        assertThat(res.facturasLimite()).isEqualTo(10000L);
+        assertThat(res.facturasEmitidas()).isEqualTo(154L);
+        assertThat(res.facturasDisponibles()).isEqualTo(9846L);
+    }
+
+    @Test
+    void guardarConfiguracionEnModoTpSoloActualizaNotaYEnvioAutomatico() {
+        FacturacionElectronicaService tpService = new FacturacionElectronicaService(
+                configuraciones, tpConfiguraciones, documentos, facturas, detalles, detalleImpuestos, pagos,
+                usuarios, crypto, mapper, proveedor, txTemplate,
+                "https://wrk.tas-la.com/facturacion.v30/invoice/"
+        );
+
+        Empresa empresa = new Empresa(); empresa.setIdEmpresa(1L);
+        Usuario actor = new Usuario(); actor.setIdUsuario(1L); actor.setEmpresa(empresa); actor.setActivo(true);
+        TpConfiguracion noteParam = tp("lafactura.invoice.note2", "Vieja nota", null);
+        TpConfiguracion autoParam = tp("lafactura.envio.automatico", "true", null);
+        TpConfiguracion prefixParam = tp("lafactura.invoice.prefix", "FESP", null);
+
+        when(usuarios.findById(1L)).thenReturn(Optional.of(actor));
+        when(tpConfiguraciones.findAllByActivoTrue()).thenReturn(List.of(noteParam, autoParam, prefixParam));
+        when(tpConfiguraciones.findByDescripcionParametro("lafactura.invoice.note2")).thenReturn(Optional.of(noteParam));
+        when(tpConfiguraciones.findByDescripcionParametro("lafactura.envio.automatico")).thenReturn(Optional.of(autoParam));
+        when(tpConfiguraciones.save(any(TpConfiguracion.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        ConfiguracionFacturacionResponse res = tpService.guardarConfiguracion(
+                new ConfiguracionFacturacionRequest("LAFACTURA", "PRUEBAS", "https://malicious.example",
+                        "attacker", "attacker-pass", "HACK", "Otra", "99999",
+                        "Gracias por comprar en SuperPOS", true, false),
+                1L);
+
+        assertThat(noteParam.getValor1()).isEqualTo("Gracias por comprar en SuperPOS");
+        assertThat(autoParam.getValor1()).isEqualTo("false");
+        assertThat(prefixParam.getValor1()).isEqualTo("FESP");
+        assertThat(res.prefijoDefecto()).isEqualTo("FESP");
+        assertThat(res.envioAutomatico()).isFalse();
+        verify(configuraciones, never()).save(any());
+    }
+
+    @Test
+    void emitirParaVentaDesdeTpConfiguracionValidaCupoIncrementaContadorYAplicaDefaults() {
+        FacturacionElectronicaService tpService = new FacturacionElectronicaService(
+                configuraciones, tpConfiguraciones, documentos, facturas, detalles, detalleImpuestos, pagos,
+                usuarios, crypto, mapper, proveedor, txTemplate,
+                "https://wrk.tas-la.com/facturacion.v30/invoice/"
+        );
+
+        Empresa empresa = new Empresa(); empresa.setIdEmpresa(1L);
+        Sucursal sucursal = new Sucursal(); sucursal.setIdSucursal(1L); sucursal.setEmpresa(empresa);
+        Usuario actor = new Usuario(); actor.setIdUsuario(1L); actor.setEmpresa(empresa); actor.setActivo(true);
+
+        Cliente cliente = new Cliente();
+        cliente.setTipoDocumento("CC"); cliente.setNumeroDocumento("1016036307");
+        cliente.setNombre("Anderson Jimenez"); cliente.setCorreo("anderson@correo.com");
+
+        FacturaVenta factura = new FacturaVenta();
+        factura.setIdFacturaVenta(70L); factura.setSucursal(sucursal); factura.setCliente(cliente);
+        factura.setConsecutivo("FE-70"); factura.setEstado("PAGADA");
+        factura.setNumeroDocumentoCliente("1016036307"); factura.setNombreClienteSnapshot("Anderson Jimenez");
+
+        DetalleFacturaVenta det = new DetalleFacturaVenta();
+        det.setIdDetalleVenta(700L); det.setFacturaVenta(factura); det.setSkuSnapshot("SKU-70");
+        det.setDescripcionSnapshot("Arroz 1kg"); det.setCantidadBase(BigDecimal.ONE);
+        det.setDescuento(BigDecimal.ZERO); det.setImpuestoTotal(BigDecimal.ZERO); det.setTotal(new BigDecimal("4200.00"));
+
+        TpConfiguracion cupo = tp("FACTURAS_DISPONIBLES", "10000", "154");
+        List<TpConfiguracion> params = List.of(
+                tp("DATOS_FACTURACION", "usr-test-tp", "pwd-test-tp"),
+                cupo,
+                tp("lafactura.invoice.prefix", "FESP", null),
+                tp("lafactura.invoice.note2", "Factura generada automáticamente", null),
+                tp("lafactura.item.defaultBrand", "Genérica", null),
+                tp("lafactura.item.defaultModel", "Estándar", null),
+                tp("lafactura.customer.city", "No Reporta", null),
+                tp("lafactura.customer.countrySubentity", "11001", null)
+        );
+
+        DocumentoElectronico docHolder = new DocumentoElectronico();
+        docHolder.setIdDocumentoElectronico(120L); docHolder.setFacturaVenta(factura);
+        docHolder.setTipoDocumentoElectronico("FACTURA_VENTA"); docHolder.setProveedor("LAFACTURA");
+        docHolder.setPrefijo("FESP"); docHolder.setNumeroInterno("70"); docHolder.setIntentos(0);
+
+        when(usuarios.findById(1L)).thenReturn(Optional.of(actor));
+        when(facturas.findByIdForUpdate(70L)).thenReturn(Optional.of(factura));
+        when(documentos.findByFacturaVenta_IdFacturaVentaAndTipoDocumentoElectronico(70L, "FACTURA_VENTA"))
+                .thenReturn(Optional.empty());
+        when(tpConfiguraciones.findAllByActivoTrue()).thenReturn(params);
+        when(tpConfiguraciones.findByDescripcionParametroForUpdate("FACTURAS_DISPONIBLES"))
+                .thenReturn(Optional.of(cupo));
+        when(tpConfiguraciones.save(any(TpConfiguracion.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(configuraciones.findByEmpresa_IdEmpresa(1L)).thenReturn(Optional.empty());
+        when(detalles.findAllByFacturaVenta_IdFacturaVenta(70L)).thenReturn(List.of(det));
+        when(detalleImpuestos.findAllByDetalleVenta_IdDetalleVentaIn(List.of(700L))).thenReturn(List.of());
+        when(pagos.findAllByFacturaVenta_IdFacturaVenta(70L)).thenReturn(List.of());
+        when(documentos.saveAndFlush(any(DocumentoElectronico.class))).thenAnswer(inv -> {
+            DocumentoElectronico d = inv.getArgument(0);
+            d.setIdDocumentoElectronico(120L);
+            return d;
+        });
+        when(proveedor.emitirFactura(any(), any())).thenReturn(new ResultadoEnvioProveedor(
+                true, false, 200, "OK", "fc-tp-1", "CUFE-TP-1", "FESP-70", null, null, "{}", "{}"));
+        when(documentos.findByIdForUpdate(120L)).thenReturn(Optional.of(docHolder));
+        when(documentos.save(any(DocumentoElectronico.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        DocumentoElectronicoResponse res = tpService.emitirParaVenta(70L, 1L);
+
+        assertThat(res.estado()).isEqualTo("ACEPTADA");
+        assertThat(cupo.getValor2()).isEqualTo("155");
+
+        ArgumentCaptor<LaFacturaRequest> reqCaptor = ArgumentCaptor.forClass(LaFacturaRequest.class);
+        ArgumentCaptor<CredencialesProveedor> credCaptor = ArgumentCaptor.forClass(CredencialesProveedor.class);
+        verify(proveedor).emitirFactura(reqCaptor.capture(), credCaptor.capture());
+
+        assertThat(reqCaptor.getValue().invoice().prefix()).isEqualTo("FESP");
+        assertThat(reqCaptor.getValue().invoice().note2()).isEqualTo("Factura generada automáticamente");
+        assertThat(reqCaptor.getValue().invoice().items().get(0).brand()).isEqualTo("Genérica");
+        assertThat(reqCaptor.getValue().invoice().items().get(0).model()).isEqualTo("Estándar");
+        assertThat(credCaptor.getValue().usuario()).isEqualTo("usr-test-tp");
+        assertThat(credCaptor.getValue().clave()).isEqualTo("pwd-test-tp");
+
+        // Cuando el cupo llega al límite, bloquea nuevos envíos
+        cupo.setValor1("155");
+        assertThatThrownBy(() -> tpService.emitirParaVenta(70L, 1L))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("límite de facturas electrónicas");
+    }
+
+    private TpConfiguracion tp(String key, String valor1, String valor2) {
+        TpConfiguracion p = new TpConfiguracion();
+        p.setDescripcionParametro(key);
+        p.setValor1(valor1);
+        p.setValor2(valor2);
+        p.setActivo(true);
+        return p;
     }
 }

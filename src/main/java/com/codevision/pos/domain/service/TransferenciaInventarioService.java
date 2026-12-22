@@ -91,6 +91,9 @@ public class TransferenciaInventarioService {
             if (!Boolean.TRUE.equals(producto.getActivo())) {
                 throw new IllegalArgumentException("El producto " + producto.getSku() + " está inactivo");
             }
+            if (Boolean.TRUE.equals(producto.getEsCompuesto())) {
+                throw new IllegalArgumentException("No se pueden transferir productos compuestos entre bodegas; libera sus componentes primero: " + producto.getSku());
+            }
             DetalleTransferenciaInventario detalle = new DetalleTransferenciaInventario();
             detalle.setTransferencia(transferencia);
             detalle.setProducto(producto);

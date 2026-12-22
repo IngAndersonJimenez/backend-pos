@@ -228,11 +228,12 @@ public class CajaService {
         return respuesta(crearMovimiento(sesion, tipo, concepto, valor, naturaleza, null, null, request.referencia(), actor));
     }
 
-    /** Registra los movimientos de efectivo creados por otros flujos de dominio, como pagos o devoluciones. */
+    /** Registra los movimientos de efectivo creados por otros flujos de dominio, como pagos, devoluciones o gastos. */
     public MovimientoCajaResponse registrarMovimientoVinculado(Long sesionId, String tipo, String concepto,
                                                                 BigDecimal valor, String documentoTipo,
                                                                 Long documentoId, String referencia, Long actorId) {
-        if (!"VENTA_EFECTIVO".equals(tipo) && !"DEVOLUCION".equals(tipo))
+        if (!"VENTA_EFECTIVO".equals(tipo) && !"DEVOLUCION".equals(tipo)
+                && !"EGRESO".equals(tipo) && !"INGRESO".equals(tipo))
             throw new IllegalArgumentException("Tipo de movimiento vinculado no permitido");
         if (documentoTipo == null || documentoTipo.isBlank() || documentoTipo.length() > 40)
             throw new IllegalArgumentException("El tipo de documento es obligatorio");
@@ -244,7 +245,7 @@ public class CajaService {
         autorizar(actor, sesion.getCaja().getSucursal().getEmpresa().getIdEmpresa());
         validarAbierta(sesion);
         validarNoRequiereCierreAnterior(sesion);
-        String naturaleza = "VENTA_EFECTIVO".equals(tipo) ? "ENTRADA" : "SALIDA";
+        String naturaleza = ("VENTA_EFECTIVO".equals(tipo) || "INGRESO".equals(tipo)) ? "ENTRADA" : "SALIDA";
         if (naturaleza.equals("SALIDA")) validarEfectivoDisponible(sesion, monto);
         return respuesta(crearMovimiento(sesion, tipo, texto(concepto, "concepto", 150), monto,
                 naturaleza, documentoTipo, documentoId, referencia, actor));

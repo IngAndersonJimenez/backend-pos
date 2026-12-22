@@ -1,9 +1,13 @@
 package com.codevision.pos.web.controller;
 
 import com.codevision.pos.domain.service.InventarioService;
+import com.codevision.pos.domain.service.ProductoCompuestoService;
 import com.codevision.pos.domain.service.dto.inventario.AjusteInventarioRequest;
+import com.codevision.pos.domain.service.dto.inventario.DisponibilidadCompuestoResponse;
+import com.codevision.pos.domain.service.dto.inventario.EnsambleCompuestoResponse;
 import com.codevision.pos.domain.service.dto.inventario.LoteInventarioResponse;
 import com.codevision.pos.domain.service.dto.inventario.MovimientoResponse;
+import com.codevision.pos.domain.service.dto.inventario.OperacionCompuestoRequest;
 import com.codevision.pos.domain.service.dto.inventario.StockResponse;
 import com.codevision.pos.web.security.AuthenticatedActor;
 import org.springframework.data.domain.Page;
@@ -17,9 +21,16 @@ import org.springframework.security.oauth2.jwt.Jwt;
 @RequestMapping("/api/v1/inventario")
 public class InventarioController {
     private final InventarioService inventarioService;
+    private final ProductoCompuestoService productoCompuestoService;
     private final AuthenticatedActor actor;
 
-    public InventarioController(InventarioService inventarioService, AuthenticatedActor actor) { this.inventarioService = inventarioService; this.actor = actor; }
+    public InventarioController(InventarioService inventarioService,
+                                ProductoCompuestoService productoCompuestoService,
+                                AuthenticatedActor actor) {
+        this.inventarioService = inventarioService;
+        this.productoCompuestoService = productoCompuestoService;
+        this.actor = actor;
+    }
 
     @GetMapping("/productos/{productoId}/bodegas/{bodegaId}")
     public StockResponse consultar(@PathVariable Long productoId, @PathVariable Long bodegaId, @AuthenticationPrincipal Jwt jwt) {
@@ -56,5 +67,34 @@ public class InventarioController {
                 request.entrada(), request.costoUnitario(), request.observacion(), actor.userId(jwt), request.numeroLote(),
                 request.fechaFabricacion(), request.fechaVencimiento());
         return ResponseEntity.ok(inventarioService.ajustar(authenticated));
+    }
+
+    @GetMapping("/compuestos/{productoId}/bodegas/{bodegaId}/disponibilidad")
+    public DisponibilidadCompuestoResponse disponibilidadCompuesto(@PathVariable Long productoId,
+                                                                   @PathVariable Long bodegaId,
+                                                                   @AuthenticationPrincipal Jwt jwt) {
+        return productoCompuestoService.consultarDisponibilidad(productoId, bodegaId, actor.userId(jwt));
+    }
+
+    @PostMapping("/compuestos/{productoId}/armar")
+    public ResponseEntity<EnsambleCompuestoResponse> armarCompuesto(@PathVariable Long productoId,
+                                                                    @RequestBody OperacionCompuestoRequest request,
+                                                                    @AuthenticationPrincipal Jwt jwt) {
+        return ResponseEntity.ok(productoCompuestoService.armar(productoId, request, actor.userId(jwt)));
+    }
+
+    @PostMapping("/compuestos/{productoId}/descomponer")
+    public ResponseEntity<EnsambleCompuestoResponse> descomponerCompuesto(@PathVariable Long productoId,
+                                                                          @RequestBody OperacionCompuestoRequest request,
+                                                                          @AuthenticationPrincipal Jwt jwt) {
+        return ResponseEntity.ok(productoCompuestoService.descomponer(productoId, request, actor.userId(jwt)));
+    }
+
+    @GetMapping("/compuestos/{productoId}/bodegas/{bodegaId}/ensambles")
+    public Page<EnsambleCompuestoResponse> historialEnsambles(@PathVariable Long productoId,
+                                                              @PathVariable Long bodegaId,
+                                                              Pageable pageable,
+                                                              @AuthenticationPrincipal Jwt jwt) {
+        return productoCompuestoService.historialEnsambles(productoId, bodegaId, pageable, actor.userId(jwt));
     }
 }

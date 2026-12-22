@@ -1,6 +1,8 @@
 package com.codevision.pos.web.controller;
 
+import com.codevision.pos.domain.service.ProductoCompuestoService;
 import com.codevision.pos.domain.service.ProductoService;
+import com.codevision.pos.domain.service.dto.producto.CrearProductoCompuestoRequest;
 import com.codevision.pos.domain.service.dto.producto.ProductoRequest;
 import com.codevision.pos.domain.service.dto.producto.ProductoResponse;
 import com.codevision.pos.web.security.AuthenticatedActor;
@@ -16,13 +18,26 @@ import org.springframework.security.oauth2.jwt.Jwt;
 @RequestMapping("/api/v1/productos")
 public class ProductoController {
     private final ProductoService productoService;
+    private final ProductoCompuestoService productoCompuestoService;
     private final AuthenticatedActor actor;
 
-    public ProductoController(ProductoService productoService, AuthenticatedActor actor) { this.productoService = productoService; this.actor = actor; }
+    public ProductoController(ProductoService productoService,
+                              ProductoCompuestoService productoCompuestoService,
+                              AuthenticatedActor actor) {
+        this.productoService = productoService;
+        this.productoCompuestoService = productoCompuestoService;
+        this.actor = actor;
+    }
 
     @PostMapping
     public ResponseEntity<ProductoResponse> crear(@RequestBody ProductoRequest request, @AuthenticationPrincipal Jwt jwt) {
         return ResponseEntity.status(201).body(productoService.crear(request, actor.userId(jwt)));
+    }
+
+    @PostMapping("/compuestos")
+    public ResponseEntity<ProductoResponse> crearCompuesto(@RequestBody CrearProductoCompuestoRequest request,
+                                                           @AuthenticationPrincipal Jwt jwt) {
+        return ResponseEntity.status(201).body(productoCompuestoService.crearCompuesto(request, actor.userId(jwt)));
     }
 
     @PutMapping("/{id}")

@@ -20,5 +20,8 @@ public record DashboardResumenResponse(
         long cuentasPorPagarVencidas,
         List<VentaDiariaResponse> serieVentas,
         List<VentaMedioPagoResumenResponse> ventasPorMedioPago,
-        List<ProductoTopVentaResponse> topProductos
+        List<ProductoTopVentaResponse> topProductos,
+        List<ProductoReposicionResponse> productosPorReponer,
+        List<VentaCategoriaResumenResponse> ventasPorCategoria,
+        RentabilidadPeriodoResponse rentabilidadPeriodo
 ) { }

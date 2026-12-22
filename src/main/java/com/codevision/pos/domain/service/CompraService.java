@@ -197,6 +197,7 @@ public class CompraService {
                 throw new IllegalArgumentException("Cada línea requiere producto, cantidad y costo válidos");
             Producto producto = productos.findById(request.productoId()).orElseThrow(() -> new NoSuchElementException("No existe producto " + request.productoId()));
             if (!Boolean.TRUE.equals(producto.getActivo())) throw new IllegalArgumentException("Producto inactivo: " + producto.getSku());
+            if (Boolean.TRUE.equals(producto.getEsCompuesto())) throw new IllegalArgumentException("No se pueden registrar compras directas sobre productos compuestos: " + producto.getSku());
             ProductoPresentacion presentacion = null;
             BigDecimal factor = BigDecimal.ONE;
             if (request.presentacionId() != null) {

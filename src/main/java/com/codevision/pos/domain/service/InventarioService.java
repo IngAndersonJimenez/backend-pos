@@ -1,17 +1,22 @@
 package com.codevision.pos.domain.service;
 
 import com.codevision.pos.domain.entity.catalogo.Producto;
+import com.codevision.pos.domain.entity.catalogo.ProductoComponente;
 import com.codevision.pos.domain.entity.compras.DetalleFacturaCompra;
 import com.codevision.pos.domain.entity.inventario.*;
 import com.codevision.pos.domain.entity.organizacion.Bodega;
 import com.codevision.pos.domain.entity.organizacion.Usuario;
 import com.codevision.pos.domain.entity.ventas.DetalleFacturaVenta;
+import com.codevision.pos.domain.entity.ventas.DetalleVentaComponente;
+import com.codevision.pos.domain.repository.catalogo.ProductoComponenteRepository;
 import com.codevision.pos.domain.repository.inventario.*;
 import com.codevision.pos.domain.repository.organizacion.BodegaRepository;
 import com.codevision.pos.domain.repository.organizacion.UsuarioRepository;
 import com.codevision.pos.domain.repository.catalogo.ProductoRepository;
+import com.codevision.pos.domain.repository.ventas.DetalleVentaComponenteRepository;
 import com.codevision.pos.domain.service.dto.compra.CompraLoteRequest;
 import com.codevision.pos.domain.service.dto.inventario.*;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -39,14 +44,28 @@ public class InventarioService {
     private final ProductoRepository productos;
     private final BodegaRepository bodegas;
     private final UsuarioRepository usuarios;
+    private final ProductoComponenteRepository productoComponentes;
+    private final DetalleVentaComponenteRepository detalleVentaComponentes;
 
     public InventarioService(InventarioRepository inventarios, InventarioLoteRepository lotes,
                              MovimientoInventarioRepository movimientos, DetalleVentaLoteRepository ventasLote,
                              TipoMovimientoInventarioRepository tipos, ProductoRepository productos,
                              BodegaRepository bodegas, UsuarioRepository usuarios) {
+        this(inventarios, lotes, movimientos, ventasLote, tipos, productos, bodegas, usuarios, null, null);
+    }
+
+    @Autowired
+    public InventarioService(InventarioRepository inventarios, InventarioLoteRepository lotes,
+                             MovimientoInventarioRepository movimientos, DetalleVentaLoteRepository ventasLote,
+                             TipoMovimientoInventarioRepository tipos, ProductoRepository productos,
+                             BodegaRepository bodegas, UsuarioRepository usuarios,
+                             ProductoComponenteRepository productoComponentes,
+                             DetalleVentaComponenteRepository detalleVentaComponentes) {
         this.inventarios = inventarios; this.lotes = lotes; this.movimientos = movimientos;
         this.ventasLote = ventasLote; this.tipos = tipos; this.productos = productos;
         this.bodegas = bodegas; this.usuarios = usuarios;
+        this.productoComponentes = productoComponentes;
+        this.detalleVentaComponentes = detalleVentaComponentes;
     }
 
     @Transactional(readOnly = true)
@@ -100,6 +119,9 @@ public class InventarioService {
         if (request == null || request.productoId() == null || request.bodegaId() == null || request.cantidad() == null || request.cantidad().signum() <= 0)
             throw new IllegalArgumentException("Producto, bodega y cantidad positiva son obligatorios");
         Producto producto = producto(request.productoId());
+        if (Boolean.TRUE.equals(producto.getEsCompuesto())) {
+            throw new IllegalArgumentException("No se permiten ajustes manuales sobre productos compuestos; utiliza Armar o Descomponer: " + producto.getSku());
+        }
         Bodega bodega = bodega(request.bodegaId());
         if (!Boolean.TRUE.equals(producto.getActivo()) || !Boolean.TRUE.equals(bodega.getActivo())) throw new IllegalArgumentException("Producto y bodega deben estar activos");
         Usuario actor = usuario(request.usuarioId());
@@ -146,6 +168,9 @@ public class InventarioService {
     }
 
     public List<AsignacionLote> registrarSalidaVenta(DetalleFacturaVenta detalle, Long usuarioId) {
+        if (Boolean.TRUE.equals(detalle.getProducto().getEsCompuesto()) && productoComponentes != null) {
+            return registrarSalidaVentaCompuesto(detalle, usuario(usuarioId));
+        }
         return registrarSalida(detalle.getProducto(), detalle.getFacturaVenta().getBodega(), detalle.getCantidadBase(),
                 "VENTA", "VENTA", detalle.getFacturaVenta().getIdFacturaVenta(), "Venta " + detalle.getFacturaVenta().getConsecutivo(),
                 usuario(usuarioId), detalle);
@@ -155,8 +180,6 @@ public class InventarioService {
         Producto producto = detalle.getProducto();
         Bodega bodega = detalle.getFacturaVenta().getBodega();
         Usuario actor = usuario(usuarioId);
-        Inventario inventario = obtenerOBloquear(producto, bodega);
-        TipoMovimientoInventario tipo = tipos("DEVOLUCION_VENTA");
         String observacion = (motivo == null || motivo.isBlank())
                 ? "Anulación venta " + detalle.getFacturaVenta().getConsecutivo()
                 : "Anulación venta " + detalle.getFacturaVenta().getConsecutivo() + ": " + motivo.trim();
@@ -164,6 +187,14 @@ public class InventarioService {
             observacion = observacion.substring(0, 250);
         }
         Long documentoId = detalle.getFacturaVenta().getIdFacturaVenta();
+
+        if (Boolean.TRUE.equals(producto.getEsCompuesto()) && (detalleVentaComponentes != null || productoComponentes != null)) {
+            reintegrarCompuestoArmado(detalle, detalle.getCantidadBase(), "ANULACION_VENTA", documentoId, actor, observacion);
+            return;
+        }
+
+        Inventario inventario = obtenerOBloquear(producto, bodega);
+        TipoMovimientoInventario tipo = tipos("DEVOLUCION_VENTA");
 
         List<DetalleVentaLote> asignaciones = ventasLote.findAllByDetalleVenta_IdDetalleVenta(detalle.getIdDetalleVenta());
         if (!asignaciones.isEmpty()) {
@@ -207,14 +238,20 @@ public class InventarioService {
         if (cantidadBase.signum() <= 0) {
             throw new IllegalArgumentException("La cantidad a reintegrar debe ser mayor que cero");
         }
-        Inventario inventario = obtenerOBloquear(producto, bodega);
-        TipoMovimientoInventario tipo = tipos("DEVOLUCION_VENTA");
         String observacion = (motivo == null || motivo.isBlank())
                 ? "Devolución venta " + detalle.getFacturaVenta().getConsecutivo()
                 : "Devolución venta " + detalle.getFacturaVenta().getConsecutivo() + ": " + motivo.trim();
         if (observacion.length() > 250) {
             observacion = observacion.substring(0, 250);
         }
+
+        if (Boolean.TRUE.equals(producto.getEsCompuesto()) && (detalleVentaComponentes != null || productoComponentes != null)) {
+            reintegrarCompuestoArmado(detalle, cantidadBase, "DEVOLUCION_VENTA", devolucionId, actor, observacion);
+            return;
+        }
+
+        Inventario inventario = obtenerOBloquear(producto, bodega);
+        TipoMovimientoInventario tipo = tipos("DEVOLUCION_VENTA");
 
         List<DetalleVentaLote> asignaciones = ventasLote.findAllByDetalleVenta_IdDetalleVenta(detalle.getIdDetalleVenta());
         if (!asignaciones.isEmpty()) {
@@ -534,7 +571,9 @@ public class InventarioService {
                 p.getDescripcion(),
                 Boolean.TRUE.equals(p.getControlaVencimiento()),
                 Boolean.TRUE.equals(p.getPermiteFraccion()),
-                i.getActualizadoEn());
+                i.getActualizadoEn(),
+                seguroQty(i.getUnidadesReservadas()),
+                Boolean.TRUE.equals(p.getEsCompuesto()));
     }
 
     private LoteInventarioResponse loteResponse(InventarioLote l, LocalDate hoy) {
@@ -555,7 +594,222 @@ public class InventarioService {
                 l.getCantidadDisponible(),
                 l.getCostoUnitario(),
                 vencido,
-                proximoAVencer);
+                proximoAVencer,
+                seguroQty(l.getCantidadReservada()));
+    }
+
+    private List<AsignacionLote> registrarSalidaVentaCompuesto(DetalleFacturaVenta detalle, Usuario actor) {
+        Producto compuesto = detalle.getProducto();
+        Bodega bodega = detalle.getFacturaVenta().getBodega();
+        BigDecimal cantidadCompuesto = detalle.getCantidadBase().setScale(QTY_SCALE, RoundingMode.HALF_UP);
+        List<ProductoComponente> componentes = productoComponentes.findAllActivosPorPadre(compuesto.getIdProducto());
+        if (componentes.isEmpty()) {
+            throw new IllegalStateException("El producto compuesto " + compuesto.getSku() + " no tiene componentes configurados");
+        }
+
+        // Bloqueo determinista de compuesto + componentes ordenados por idProducto
+        java.util.Map<Long, Producto> aBloquear = new java.util.TreeMap<>();
+        aBloquear.put(compuesto.getIdProducto(), compuesto);
+        for (ProductoComponente comp : componentes) {
+            aBloquear.put(comp.getProductoHijo().getIdProducto(), comp.getProductoHijo());
+        }
+        java.util.Map<Long, Inventario> invPorProducto = new java.util.LinkedHashMap<>();
+        for (Producto p : aBloquear.values()) {
+            Inventario inv = inventarios.findForUpdate(p.getIdProducto(), bodega.getIdBodega())
+                    .orElseThrow(() -> new IllegalStateException("No existe saldo de inventario para producto " + p.getSku() + " en bodega " + bodega.getCodigo()));
+            invPorProducto.put(p.getIdProducto(), inv);
+        }
+
+        Inventario invCompuesto = invPorProducto.get(compuesto.getIdProducto());
+        if (invCompuesto.getUnidadesDisponibles().compareTo(cantidadCompuesto) < 0) {
+            throw new IllegalStateException("Stock armado insuficiente para " + compuesto.getSku());
+        }
+        for (ProductoComponente comp : componentes) {
+            Producto hijo = comp.getProductoHijo();
+            BigDecimal cantHijo = cantidadCompuesto.multiply(comp.getCantidad()).setScale(QTY_SCALE, RoundingMode.HALF_UP);
+            Inventario invHijo = invPorProducto.get(hijo.getIdProducto());
+            if (seguroQty(invHijo.getUnidadesReservadas()).compareTo(cantHijo) < 0) {
+                throw new IllegalStateException("Stock reservado insuficiente del componente " + hijo.getSku()
+                        + " para vender " + compuesto.getSku());
+            }
+        }
+
+        Long ventaId = detalle.getFacturaVenta().getIdFacturaVenta();
+        String obsVenta = truncarObs("Venta " + detalle.getFacturaVenta().getConsecutivo());
+        TipoMovimientoInventario tipoVenta = tipos("VENTA");
+        TipoMovimientoInventario tipoVentaComp = tipos("VENTA_COMPONENTE");
+
+        // 1. Descontar stock disponible del compuesto (ej. SKU 1017)
+        BigDecimal anteriorComp = invCompuesto.getUnidadesDisponibles();
+        BigDecimal posteriorComp = anteriorComp.subtract(cantidadCompuesto).setScale(QTY_SCALE, RoundingMode.HALF_UP);
+        invCompuesto.setUnidadesDisponibles(posteriorComp);
+        invCompuesto.setActualizadoEn(LocalDateTime.now());
+        movimiento(invCompuesto, tipoVenta, cantidadCompuesto, cantidadCompuesto.negate(), anteriorComp, posteriorComp,
+                invCompuesto.getCostoPromedio(), null, "VENTA", ventaId, obsVenta, actor);
+        inventarios.save(invCompuesto);
+
+        // 2. Descontar saldo reservado de cada componente (ej. SKU 1015, SKU 1016) y guardar snapshot
+        List<AsignacionLote> asignaciones = new ArrayList<>();
+        String obsComp = truncarObs("Venta " + detalle.getFacturaVenta().getConsecutivo() + " · Componente de " + compuesto.getSku());
+        for (ProductoComponente comp : componentes) {
+            Producto hijo = comp.getProductoHijo();
+            BigDecimal cantHijo = cantidadCompuesto.multiply(comp.getCantidad()).setScale(QTY_SCALE, RoundingMode.HALF_UP);
+            Inventario invHijo = invPorProducto.get(hijo.getIdProducto());
+
+            if (detalleVentaComponentes != null) {
+                DetalleVentaComponente snap = new DetalleVentaComponente();
+                snap.setDetalleVenta(detalle);
+                snap.setProductoHijo(hijo);
+                snap.setSkuSnapshot(hijo.getSku());
+                snap.setDescripcionSnapshot(hijo.getDescripcion());
+                snap.setCantidadPorUnidad(comp.getCantidad());
+                snap.setCantidadTotal(cantHijo);
+                snap.setCostoUnitarioSnapshot(invHijo.getCostoPromedio());
+                snap.setCreadoEn(LocalDateTime.now());
+                detalleVentaComponentes.save(snap);
+            }
+
+            BigDecimal resAnterior = seguroQty(invHijo.getUnidadesReservadas());
+            BigDecimal resPosterior = resAnterior.subtract(cantHijo).setScale(QTY_SCALE, RoundingMode.HALF_UP);
+
+            if (Boolean.TRUE.equals(hijo.getControlaVencimiento())) {
+                List<InventarioLote> lotesRes = lotes.findReservedFefoForUpdate(hijo.getIdProducto(), bodega.getIdBodega());
+                BigDecimal restante = cantHijo;
+                BigDecimal cursorRes = resAnterior;
+                for (InventarioLote lote : lotesRes) {
+                    if (restante.signum() <= 0) break;
+                    BigDecimal toma = seguroQty(lote.getCantidadReservada()).min(restante).setScale(QTY_SCALE, RoundingMode.HALF_UP);
+                    if (toma.signum() <= 0) continue;
+                    BigDecimal ant = cursorRes;
+                    cursorRes = cursorRes.subtract(toma).setScale(QTY_SCALE, RoundingMode.HALF_UP);
+                    lote.setCantidadReservada(seguroQty(lote.getCantidadReservada()).subtract(toma).setScale(QTY_SCALE, RoundingMode.HALF_UP));
+                    lotes.save(lote);
+                    movimiento(invHijo, tipoVentaComp, toma, toma.negate(), ant, cursorRes,
+                            lote.getCostoUnitario(), lote, "VENTA", ventaId, obsComp, actor);
+                    DetalleVentaLote asignacion = new DetalleVentaLote();
+                    asignacion.setDetalleVenta(detalle);
+                    asignacion.setLote(lote);
+                    asignacion.setCantidadBase(toma);
+                    asignacion.setCostoUnitario(lote.getCostoUnitario());
+                    asignacion.setCreadoEn(LocalDateTime.now());
+                    ventasLote.save(asignacion);
+                    asignaciones.add(new AsignacionLote(lote.getIdLote(), toma, lote.getCostoUnitario()));
+                    restante = restante.subtract(toma).setScale(QTY_SCALE, RoundingMode.HALF_UP);
+                }
+                if (restante.signum() > 0) {
+                    movimiento(invHijo, tipoVentaComp, restante, restante.negate(), cursorRes, resPosterior,
+                            invHijo.getCostoPromedio(), null, "VENTA", ventaId, obsComp, actor);
+                }
+            } else {
+                movimiento(invHijo, tipoVentaComp, cantHijo, cantHijo.negate(), resAnterior, resPosterior,
+                        invHijo.getCostoPromedio(), null, "VENTA", ventaId, obsComp, actor);
+            }
+
+            invHijo.setUnidadesReservadas(resPosterior);
+            invHijo.setActualizadoEn(LocalDateTime.now());
+            inventarios.save(invHijo);
+        }
+        return asignaciones;
+    }
+
+    private void reintegrarCompuestoArmado(DetalleFacturaVenta detalle, BigDecimal cantidadCompuesto,
+                                           String documentoTipo, Long documentoId, Usuario actor, String observacion) {
+        Producto compuesto = detalle.getProducto();
+        Bodega bodega = detalle.getFacturaVenta().getBodega();
+        BigDecimal qty = cantidadCompuesto.setScale(QTY_SCALE, RoundingMode.HALF_UP);
+
+        record CompAReintegrar(Producto hijo, BigDecimal cantidad) { }
+        List<CompAReintegrar> lista = new ArrayList<>();
+        List<DetalleVentaComponente> snapshots = detalleVentaComponentes == null
+                ? List.of()
+                : detalleVentaComponentes.findAllByDetalleVentaId(detalle.getIdDetalleVenta());
+        if (!snapshots.isEmpty()) {
+            for (DetalleVentaComponente s : snapshots) {
+                BigDecimal cantComp = qty.multiply(s.getCantidadPorUnidad()).setScale(QTY_SCALE, RoundingMode.HALF_UP);
+                lista.add(new CompAReintegrar(s.getProductoHijo(), cantComp));
+            }
+        } else if (productoComponentes != null) {
+            for (ProductoComponente pc : productoComponentes.findAllActivosPorPadre(compuesto.getIdProducto())) {
+                BigDecimal cantComp = qty.multiply(pc.getCantidad()).setScale(QTY_SCALE, RoundingMode.HALF_UP);
+                lista.add(new CompAReintegrar(pc.getProductoHijo(), cantComp));
+            }
+        }
+
+        // Bloquear en orden determinista por idProducto
+        java.util.Map<Long, Producto> aBloquear = new java.util.TreeMap<>();
+        aBloquear.put(compuesto.getIdProducto(), compuesto);
+        for (CompAReintegrar item : lista) {
+            aBloquear.put(item.hijo().getIdProducto(), item.hijo());
+        }
+        java.util.Map<Long, Inventario> invPorProducto = new java.util.LinkedHashMap<>();
+        for (Producto p : aBloquear.values()) {
+            invPorProducto.put(p.getIdProducto(), obtenerOBloquear(p, bodega));
+        }
+
+        // 1. Reintegrar unidades armadas al compuesto
+        Inventario invCompuesto = invPorProducto.get(compuesto.getIdProducto());
+        TipoMovimientoInventario tipoDev = tipos("DEVOLUCION_VENTA");
+        BigDecimal antComp = invCompuesto.getUnidadesDisponibles();
+        BigDecimal postComp = antComp.add(qty).setScale(QTY_SCALE, RoundingMode.HALF_UP);
+        invCompuesto.setUnidadesDisponibles(postComp);
+        invCompuesto.setActualizadoEn(LocalDateTime.now());
+        movimiento(invCompuesto, tipoDev, qty, qty, antComp, postComp, invCompuesto.getCostoPromedio(),
+                null, documentoTipo, documentoId, observacion, actor);
+        inventarios.save(invCompuesto);
+
+        // 2. Reintegrar reserva de cada componente (y sus lotes FEFO si aplica)
+        TipoMovimientoInventario tipoReingresoComp = tipos("REINGRESO_COMPONENTE");
+        java.util.Map<Long, List<DetalleVentaLote>> lotesPorProducto = ventasLote
+                .findAllByDetalleVenta_IdDetalleVenta(detalle.getIdDetalleVenta())
+                .stream()
+                .collect(java.util.stream.Collectors.groupingBy(dvl -> dvl.getLote().getProducto().getIdProducto()));
+        String obsComp = truncarObs(observacion + " · Componente de " + compuesto.getSku());
+
+        for (CompAReintegrar item : lista) {
+            Producto hijo = item.hijo();
+            BigDecimal cantComp = item.cantidad();
+            Inventario invHijo = invPorProducto.get(hijo.getIdProducto());
+            BigDecimal resAnt = seguroQty(invHijo.getUnidadesReservadas());
+            BigDecimal resPost = resAnt.add(cantComp).setScale(QTY_SCALE, RoundingMode.HALF_UP);
+
+            List<DetalleVentaLote> asigs = lotesPorProducto.getOrDefault(hijo.getIdProducto(), List.of());
+            if (!asigs.isEmpty()) {
+                BigDecimal restante = cantComp;
+                BigDecimal cursorRes = resAnt;
+                for (DetalleVentaLote asig : asigs) {
+                    if (restante.signum() <= 0) break;
+                    InventarioLote lote = asig.getLote();
+                    BigDecimal espacio = lote.getCantidadInicial()
+                            .subtract(lote.getCantidadDisponible())
+                            .subtract(seguroQty(lote.getCantidadReservada()))
+                            .max(BigDecimal.ZERO)
+                            .setScale(QTY_SCALE, RoundingMode.HALF_UP);
+                    BigDecimal toma = asig.getCantidadBase().min(espacio).min(restante).setScale(QTY_SCALE, RoundingMode.HALF_UP);
+                    if (toma.signum() <= 0) continue;
+                    lote.setCantidadReservada(seguroQty(lote.getCantidadReservada()).add(toma).setScale(QTY_SCALE, RoundingMode.HALF_UP));
+                    lotes.save(lote);
+                    BigDecimal ant = cursorRes;
+                    cursorRes = cursorRes.add(toma).setScale(QTY_SCALE, RoundingMode.HALF_UP);
+                    movimiento(invHijo, tipoReingresoComp, toma, toma, ant, cursorRes,
+                            asig.getCostoUnitario(), lote, documentoTipo, documentoId, obsComp, actor);
+                    restante = restante.subtract(toma).setScale(QTY_SCALE, RoundingMode.HALF_UP);
+                }
+                if (restante.signum() > 0) {
+                    movimiento(invHijo, tipoReingresoComp, restante, restante, cursorRes, resPost,
+                            invHijo.getCostoPromedio(), null, documentoTipo, documentoId, obsComp, actor);
+                }
+            } else {
+                movimiento(invHijo, tipoReingresoComp, cantComp, cantComp, resAnt, resPost,
+                        invHijo.getCostoPromedio(), null, documentoTipo, documentoId, obsComp, actor);
+            }
+            invHijo.setUnidadesReservadas(resPost);
+            invHijo.setActualizadoEn(LocalDateTime.now());
+            inventarios.save(invHijo);
+        }
+    }
+
+    private BigDecimal seguroQty(BigDecimal v) {
+        return v == null ? BigDecimal.ZERO.setScale(QTY_SCALE) : v;
     }
 
     public record AsignacionLote(Long loteId, BigDecimal cantidad, BigDecimal costoUnitario) { }

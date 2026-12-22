@@ -15,6 +15,7 @@ import java.util.Optional;
 @Repository
 public interface ProductoPrecioHistorialRepository extends JpaRepository<ProductoPrecioHistorial, Long> {
     java.util.List<ProductoPrecioHistorial> findAllByProducto_IdProductoOrderByFechaInicioDesc(Long productoId);
+    java.util.List<ProductoPrecioHistorial> findByProducto_IdProductoAndFechaFinIsNull(Long productoId);
     @Query("select p from ProductoPrecioHistorial p where p.producto.idProducto = :productoId " +
             "and p.fechaInicio <= :fecha and (p.fechaFin is null or p.fechaFin > :fecha) " +
             "order by p.fechaInicio desc")

@@ -32,4 +32,62 @@ public interface DetalleFacturaVentaRepository extends JpaRepository<DetalleFact
                                         @Param("desde") LocalDateTime desde,
                                         @Param("hasta") LocalDateTime hasta,
                                         Pageable pageable);
+
+    interface VentaCategoriaProjection {
+        Long getCategoriaId();
+        String getCategoria();
+        java.math.BigDecimal getUnidades();
+        java.math.BigDecimal getTotal();
+    }
+
+    @Query(value = """
+            SELECT COALESCE(cp.id_categoria, c.id_categoria, 0) AS categoriaId,
+                   COALESCE(cp.descripcion, c.descripcion, 'Sin categoría') AS categoria,
+                   COALESCE(SUM(d.cantidad_base), 0) AS unidades,
+                   COALESCE(SUM(d.total), 0) AS total
+            FROM detalle_factura_venta d
+            JOIN factura_venta f ON f.id_factura_venta = d.id_factura_venta
+            JOIN sucursal s ON s.id_sucursal = f.id_sucursal
+            JOIN producto p ON p.id_producto = d.id_producto
+            LEFT JOIN categoria c ON c.id_categoria = p.id_categoria
+            LEFT JOIN categoria cp ON cp.id_categoria = c.id_categoria_padre
+            WHERE s.id_empresa = :empresaId
+              AND f.estado = 'PAGADA'
+              AND f.fecha_venta >= :desde
+              AND f.fecha_venta <= :hasta
+            GROUP BY COALESCE(cp.id_categoria, c.id_categoria, 0),
+                     COALESCE(cp.descripcion, c.descripcion, 'Sin categoría')
+            ORDER BY total DESC, categoria ASC
+            LIMIT :limite
+            """, nativeQuery = true)
+    List<VentaCategoriaProjection> ventasPorCategoria(@Param("empresaId") Long empresaId,
+                                                      @Param("desde") LocalDateTime desde,
+                                                      @Param("hasta") LocalDateTime hasta,
+                                                      @Param("limite") int limite);
+
+    interface RentabilidadVentasProjection {
+        java.math.BigDecimal getVentasNetas();
+        java.math.BigDecimal getCostoEstimado();
+        java.math.BigDecimal getVentasNetasConCosto();
+    }
+
+    @Query(value = """
+            SELECT COALESCE(SUM(GREATEST(d.subtotal - d.descuento, 0)), 0) AS ventasNetas,
+                   COALESCE(SUM(d.cantidad_base * COALESCE(i.costo_promedio, 0)), 0) AS costoEstimado,
+                   COALESCE(SUM(CASE
+                       WHEN COALESCE(i.costo_promedio, 0) > 0 THEN GREATEST(d.subtotal - d.descuento, 0)
+                       ELSE 0
+                   END), 0) AS ventasNetasConCosto
+            FROM detalle_factura_venta d
+            JOIN factura_venta f ON f.id_factura_venta = d.id_factura_venta
+            JOIN sucursal s ON s.id_sucursal = f.id_sucursal
+            LEFT JOIN inventario i ON i.id_producto = d.id_producto AND i.id_bodega = f.id_bodega
+            WHERE s.id_empresa = :empresaId
+              AND f.estado = 'PAGADA'
+              AND f.fecha_venta >= :desde
+              AND f.fecha_venta <= :hasta
+            """, nativeQuery = true)
+    RentabilidadVentasProjection resumirRentabilidadVentas(@Param("empresaId") Long empresaId,
+                                                           @Param("desde") LocalDateTime desde,
+                                                           @Param("hasta") LocalDateTime hasta);
 }

@@ -1,6 +1,7 @@
 package com.codevision.pos.domain.service;
 
 import com.codevision.pos.domain.entity.catalogo.Producto;
+import com.codevision.pos.domain.entity.catalogo.ProductoComponente;
 import com.codevision.pos.domain.entity.compras.DetalleFacturaCompra;
 import com.codevision.pos.domain.entity.compras.FacturaCompra;
 import com.codevision.pos.domain.entity.inventario.Inventario;
@@ -11,7 +12,11 @@ import com.codevision.pos.domain.entity.organizacion.Empresa;
 import com.codevision.pos.domain.entity.organizacion.Sucursal;
 import com.codevision.pos.domain.entity.organizacion.Usuario;
 import com.codevision.pos.domain.entity.ventas.DetalleFacturaVenta;
+import com.codevision.pos.domain.entity.ventas.DetalleVentaComponente;
 import com.codevision.pos.domain.entity.ventas.FacturaVenta;
+import com.codevision.pos.domain.repository.catalogo.ProductoComponenteRepository;
+import com.codevision.pos.domain.repository.ventas.DetalleVentaComponenteRepository;
+import com.codevision.pos.domain.service.dto.inventario.AjusteInventarioRequest;
 import com.codevision.pos.domain.service.dto.inventario.LoteInventarioResponse;
 import com.codevision.pos.domain.service.dto.inventario.StockResponse;
 import org.springframework.data.domain.Page;
@@ -54,12 +59,16 @@ class InventarioServiceTest {
     @Mock private ProductoRepository productos;
     @Mock private BodegaRepository bodegas;
     @Mock private UsuarioRepository usuarios;
+    @Mock private ProductoComponenteRepository componentes;
+    @Mock private DetalleVentaComponenteRepository ventasComponente;
 
     private InventarioService service;
 
     @BeforeEach
     void setUp() {
-        service = new InventarioService(inventarios, lotes, movimientos, ventasLote, tipos, productos, bodegas, usuarios);
+        service = new InventarioService(
+                inventarios, lotes, movimientos, ventasLote, tipos,
+                productos, bodegas, usuarios, componentes, ventasComponente);
     }
 
     @Test
@@ -223,5 +232,129 @@ class InventarioServiceTest {
         assertThat(res.getContent().get(0).proximoAVencer()).isFalse();
         assertThat(res.getContent().get(1).vencido()).isFalse();
         assertThat(res.getContent().get(1).proximoAVencer()).isTrue();
+    }
+
+    @Test
+    void registrarSalidaVentaCompuestoDescuentaArmadoYComponentesReservados() {
+        Bodega bodega = new Bodega(); bodega.setIdBodega(3L); bodega.setCodigo("BD001");
+        Producto vino = new Producto(); vino.setIdProducto(1015L); vino.setSku("1015"); vino.setControlaVencimiento(false);
+        Producto galletas = new Producto(); galletas.setIdProducto(1016L); galletas.setSku("1016"); galletas.setControlaVencimiento(false);
+        Producto ancheta = new Producto(); ancheta.setIdProducto(1017L); ancheta.setSku("1017"); ancheta.setEsCompuesto(true);
+
+        FacturaVenta fv = new FacturaVenta(); fv.setIdFacturaVenta(200L); fv.setBodega(bodega); fv.setConsecutivo("POS-200");
+        DetalleFacturaVenta det = new DetalleFacturaVenta();
+        det.setIdDetalleVenta(300L); det.setFacturaVenta(fv); det.setProducto(ancheta);
+        det.setCantidadBase(new BigDecimal("1.000"));
+
+        ProductoComponente pcVino = new ProductoComponente();
+        pcVino.setProductoPadre(ancheta); pcVino.setProductoHijo(vino); pcVino.setCantidad(BigDecimal.ONE);
+        ProductoComponente pcGalletas = new ProductoComponente();
+        pcGalletas.setProductoPadre(ancheta); pcGalletas.setProductoHijo(galletas); pcGalletas.setCantidad(BigDecimal.ONE);
+
+        Inventario invAncheta = new Inventario();
+        invAncheta.setProducto(ancheta); invAncheta.setBodega(bodega);
+        invAncheta.setUnidadesDisponibles(new BigDecimal("8.000")); invAncheta.setCostoPromedio(BigDecimal.ZERO);
+
+        Inventario invVino = new Inventario();
+        invVino.setProducto(vino); invVino.setBodega(bodega);
+        invVino.setUnidadesDisponibles(new BigDecimal("0.000"));
+        invVino.setUnidadesReservadas(new BigDecimal("8.000"));
+        invVino.setCostoPromedio(new BigDecimal("20000.0000"));
+
+        Inventario invGalletas = new Inventario();
+        invGalletas.setProducto(galletas); invGalletas.setBodega(bodega);
+        invGalletas.setUnidadesDisponibles(new BigDecimal("2.000"));
+        invGalletas.setUnidadesReservadas(new BigDecimal("8.000"));
+        invGalletas.setCostoPromedio(new BigDecimal("8000.0000"));
+
+        TipoMovimientoInventario tipoVenta = new TipoMovimientoInventario(); tipoVenta.setCodigo("VENTA");
+        TipoMovimientoInventario tipoVentaComp = new TipoMovimientoInventario(); tipoVentaComp.setCodigo("VENTA_COMPONENTE");
+
+        when(componentes.findAllActivosPorPadre(1017L))
+                .thenReturn(List.of(pcVino, pcGalletas));
+        when(inventarios.findForUpdate(1015L, 3L)).thenReturn(Optional.of(invVino));
+        when(inventarios.findForUpdate(1016L, 3L)).thenReturn(Optional.of(invGalletas));
+        when(inventarios.findForUpdate(1017L, 3L)).thenReturn(Optional.of(invAncheta));
+        when(tipos.findByCodigoAndActivoTrue("VENTA")).thenReturn(Optional.of(tipoVenta));
+        when(tipos.findByCodigoAndActivoTrue("VENTA_COMPONENTE")).thenReturn(Optional.of(tipoVentaComp));
+
+        service.registrarSalidaVenta(det, null);
+
+        // Descuenta 1 unidad a 1017 (disponible), 1 unidad a 1015 (reservado) y 1 unidad a 1016 (reservado)
+        assertThat(invAncheta.getUnidadesDisponibles()).isEqualByComparingTo("7.000");
+        assertThat(invVino.getUnidadesReservadas()).isEqualByComparingTo("7.000");
+        assertThat(invVino.getUnidadesDisponibles()).isEqualByComparingTo("0.000");
+        assertThat(invGalletas.getUnidadesReservadas()).isEqualByComparingTo("7.000");
+        assertThat(invGalletas.getUnidadesDisponibles()).isEqualByComparingTo("2.000");
+        verify(ventasComponente, times(2)).save(any(DetalleVentaComponente.class));
+        verify(movimientos, times(3)).save(any());
+    }
+
+    @Test
+    void reintegrarDevolucionVentaCompuestoReintegraArmadoYReservaComponentes() {
+        Bodega bodega = new Bodega(); bodega.setIdBodega(3L); bodega.setCodigo("BD001");
+        Producto vino = new Producto(); vino.setIdProducto(1015L); vino.setSku("1015"); vino.setControlaVencimiento(false);
+        Producto ancheta = new Producto(); ancheta.setIdProducto(1017L); ancheta.setSku("1017"); ancheta.setEsCompuesto(true);
+
+        FacturaVenta fv = new FacturaVenta(); fv.setIdFacturaVenta(200L); fv.setBodega(bodega); fv.setConsecutivo("POS-200");
+        DetalleFacturaVenta det = new DetalleFacturaVenta();
+        det.setIdDetalleVenta(300L); det.setFacturaVenta(fv); det.setProducto(ancheta);
+        det.setCantidadBase(new BigDecimal("2.000"));
+
+        DetalleVentaComponente snapVino = new DetalleVentaComponente();
+        snapVino.setDetalleVenta(det);
+        snapVino.setProductoHijo(vino);
+        snapVino.setSkuSnapshot("1015");
+        snapVino.setDescripcionSnapshot("Vino de uva");
+        snapVino.setCantidadPorUnidad(BigDecimal.ONE);
+        snapVino.setCantidadTotal(new BigDecimal("2.000"));
+        snapVino.setCostoUnitarioSnapshot(new BigDecimal("20000.0000"));
+
+        Inventario invAncheta = new Inventario();
+        invAncheta.setProducto(ancheta); invAncheta.setBodega(bodega);
+        invAncheta.setUnidadesDisponibles(new BigDecimal("6.000")); invAncheta.setCostoPromedio(BigDecimal.ZERO);
+
+        Inventario invVino = new Inventario();
+        invVino.setProducto(vino); invVino.setBodega(bodega);
+        invVino.setUnidadesDisponibles(new BigDecimal("0.000"));
+        invVino.setUnidadesReservadas(new BigDecimal("6.000"));
+        invVino.setCostoPromedio(new BigDecimal("20000.0000"));
+
+        TipoMovimientoInventario tipoDev = new TipoMovimientoInventario(); tipoDev.setCodigo("DEVOLUCION_VENTA");
+        TipoMovimientoInventario tipoReing = new TipoMovimientoInventario(); tipoReing.setCodigo("REINGRESO_COMPONENTE");
+
+        when(ventasComponente.findAllByDetalleVentaId(300L))
+                .thenReturn(List.of(snapVino));
+        when(inventarios.findForUpdate(1015L, 3L)).thenReturn(Optional.of(invVino));
+        when(inventarios.findForUpdate(1017L, 3L)).thenReturn(Optional.of(invAncheta));
+        when(tipos.findByCodigoAndActivoTrue("DEVOLUCION_VENTA")).thenReturn(Optional.of(tipoDev));
+        when(tipos.findByCodigoAndActivoTrue("REINGRESO_COMPONENTE")).thenReturn(Optional.of(tipoReing));
+
+        service.reintegrarDevolucionVenta(det, new BigDecimal("1.000"), 500L, null, "Devolución cliente");
+
+        // Reintegra armada (+1 a 1017 disponible y +1 a 1015 reservado, 0 cambios en libre)
+        assertThat(invAncheta.getUnidadesDisponibles()).isEqualByComparingTo("7.000");
+        assertThat(invVino.getUnidadesReservadas()).isEqualByComparingTo("7.000");
+        assertThat(invVino.getUnidadesDisponibles()).isEqualByComparingTo("0.000");
+    }
+
+    @Test
+    void ajustarRechazaProductoCompuesto() {
+        Empresa empresa = new Empresa(); empresa.setIdEmpresa(1L);
+        Sucursal sucursal = new Sucursal(); sucursal.setIdSucursal(2L); sucursal.setEmpresa(empresa);
+        Bodega bodega = new Bodega(); bodega.setIdBodega(3L); bodega.setSucursal(sucursal); bodega.setActivo(true);
+        Usuario usuario = new Usuario(); usuario.setIdUsuario(1L); usuario.setEmpresa(empresa); usuario.setActivo(true);
+
+        Producto ancheta = new Producto();
+        ancheta.setIdProducto(1017L); ancheta.setSku("1017"); ancheta.setActivo(true); ancheta.setEsCompuesto(true);
+
+        when(productos.findById(1017L)).thenReturn(Optional.of(ancheta));
+
+        AjusteInventarioRequest req = new AjusteInventarioRequest(
+                1017L, 3L, BigDecimal.ONE, true, BigDecimal.ZERO, "Intento manual", 1L, null, null, null);
+
+        assertThatThrownBy(() -> service.ajustar(req))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("compuesto");
     }
 }
