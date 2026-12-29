@@ -37,10 +37,11 @@ jobs:
           distribution: 'temurin'
           cache: 'maven'
 
-      - name: Run Maven tests
+      - name: Run Maven unit tests
         run: |
           chmod +x mvnw
-          ./mvnw -B test
+          # PosApplicationTests (@SpringBootTest) requires a live local MySQL schema (supermarketpos_v2) with seed data.
+          ./mvnw -B test -Dtest='!PosApplicationTests'
 
   build-and-deploy:
     name: Build, Push & Deploy
