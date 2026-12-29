@@ -10,6 +10,7 @@ import org.springframework.stereotype.Repository;
 @Repository
 public interface BodegaRepository extends JpaRepository<Bodega, Long> {
     java.util.List<Bodega> findAllBySucursal_IdSucursalOrderByNombreAsc(Long sucursalId);
+    long countBySucursal_Empresa_IdEmpresa(Long empresaId);
     boolean existsBySucursal_IdSucursalAndCodigo(Long sucursalId, String codigo);
     boolean existsBySucursal_IdSucursalAndCodigoAndIdBodegaNot(Long sucursalId, String codigo, Long idBodega);
 }

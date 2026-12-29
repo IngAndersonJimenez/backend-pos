@@ -35,7 +35,12 @@ spring:
     clean-disabled: true
 
 keycloak:
-  service-url: ${SPRING_KEY_CLOAK:http://localhost:9072}
+  service-url: ${SPRING_KEY_CLOAK:http://localhost:8080}
+
+subscription:
+  service-url: ${SUBSCRIPTION_SERVICE_URL:http://subscription-service.backend:8095}
+  limits:
+    enabled: ${SUBSCRIPTION_LIMITS_ENABLED:true}
 
 electronic:
   billing:

@@ -1,6 +1,7 @@
 package com.codevision.pos.web.controller;
 
 import com.codevision.pos.domain.service.CajaService;
+import com.codevision.pos.domain.service.PlanLimitsService;
 import com.codevision.pos.domain.service.dto.caja.*;
 import com.codevision.pos.web.security.AuthenticatedActor;
 import org.springframework.data.domain.Page;
@@ -15,15 +16,19 @@ import org.springframework.web.bind.annotation.*;
 public class CajaController {
     private final CajaService cajaService;
     private final AuthenticatedActor actor;
+    private final PlanLimitsService planLimits;
 
-    public CajaController(CajaService cajaService, AuthenticatedActor actor) {
+    public CajaController(CajaService cajaService, AuthenticatedActor actor, PlanLimitsService planLimits) {
         this.cajaService = cajaService;
         this.actor = actor;
+        this.planLimits = planLimits;
     }
 
     @PostMapping
     public ResponseEntity<CajaResponse> crear(@RequestBody CajaRequest request,
-                                               @RequestParam Long empresaId) {
+                                               @RequestParam Long empresaId,
+                                               @AuthenticationPrincipal Jwt jwt) {
+        planLimits.validarCreacionCaja(jwt, empresaId);
         CajaResponse response = cajaService.crearCaja(request, empresaId);
         return ResponseEntity.created(java.net.URI.create("/api/v1/cajas/" + response.id())).body(response);
     }

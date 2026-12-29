@@ -1,5 +1,6 @@
 package com.codevision.pos.web.controller;
 
+import com.codevision.pos.domain.service.PlanLimitsService;
 import com.codevision.pos.domain.service.SucursalService;
 import com.codevision.pos.domain.service.dto.organizacion.SucursalDisponibleResponse;
 import com.codevision.pos.domain.service.dto.organizacion.SucursalRequest;
@@ -7,6 +8,8 @@ import com.codevision.pos.domain.service.dto.organizacion.SucursalResponse;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -21,9 +24,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/sucursales")
 public class SucursalController {
     private final SucursalService service;
+    private final PlanLimitsService planLimits;
 
-    public SucursalController(SucursalService service) {
+    public SucursalController(SucursalService service, PlanLimitsService planLimits) {
         this.service = service;
+        this.planLimits = planLimits;
     }
 
     @GetMapping("/disponibles")
@@ -35,7 +40,9 @@ public class SucursalController {
 
     @PostMapping
     public ResponseEntity<SucursalResponse> crear(@RequestBody SucursalRequest request,
-                                                   @RequestParam Long empresaId) {
+                                                   @RequestParam Long empresaId,
+                                                   @AuthenticationPrincipal Jwt jwt) {
+        planLimits.validarCreacionSucursal(jwt, empresaId);
         SucursalResponse response = service.crear(request, empresaId);
         return ResponseEntity.created(java.net.URI.create("/api/v1/sucursales/" + response.id())).body(response);
     }

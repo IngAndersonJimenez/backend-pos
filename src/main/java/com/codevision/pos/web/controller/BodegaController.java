@@ -1,9 +1,12 @@
 package com.codevision.pos.web.controller;
 
 import com.codevision.pos.domain.service.BodegaService;
+import com.codevision.pos.domain.service.PlanLimitsService;
 import com.codevision.pos.domain.service.dto.organizacion.BodegaRequest;
 import com.codevision.pos.domain.service.dto.organizacion.BodegaResponse;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -21,13 +24,17 @@ import java.util.List;
 @RequestMapping("/api/v1/bodegas")
 public class BodegaController {
     private final BodegaService service;
+    private final PlanLimitsService planLimits;
 
-    public BodegaController(BodegaService service) {
+    public BodegaController(BodegaService service, PlanLimitsService planLimits) {
         this.service = service;
+        this.planLimits = planLimits;
     }
 
     @PostMapping
-    public ResponseEntity<BodegaResponse> crear(@RequestBody BodegaRequest request) {
+    public ResponseEntity<BodegaResponse> crear(@RequestBody BodegaRequest request,
+                                                @AuthenticationPrincipal Jwt jwt) {
+        planLimits.validarCreacionBodega(jwt, request != null ? request.sucursalId() : null);
         BodegaResponse response = service.crear(request);
         return ResponseEntity.created(URI.create("/api/v1/bodegas/" + response.id())).body(response);
     }

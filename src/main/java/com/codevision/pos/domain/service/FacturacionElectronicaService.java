@@ -120,12 +120,20 @@ public class FacturacionElectronicaService {
     }
 
     public ConfiguracionFacturacionResponse consultarConfiguracion(Long actorId) {
+        return consultarConfiguracion(actorId, null, false);
+    }
+
+    public ConfiguracionFacturacionResponse consultarConfiguracion(Long actorId, Long limitePlan) {
+        return consultarConfiguracion(actorId, limitePlan, false);
+    }
+
+    public ConfiguracionFacturacionResponse consultarConfiguracion(Long actorId, Long limitePlan, boolean bloqueadoPorDemo) {
         return txTemplate.execute(status -> {
             Usuario actor = exigirUsuarioActivo(actorId);
             Empresa empresa = actor.getEmpresa();
             Map<String, TpConfiguracion> tpParams = cargarParametrosTp();
             if (!tpParams.isEmpty()) {
-                return construirRespuestaDesdeTp(empresa.getIdEmpresa(), tpParams);
+                return construirRespuestaDesdeTp(empresa.getIdEmpresa(), tpParams, limitePlan, bloqueadoPorDemo);
             }
             return configuraciones.findByEmpresa_IdEmpresa(empresa.getIdEmpresa())
                     .map(this::mapearConfig)
@@ -162,7 +170,7 @@ public class FacturacionElectronicaService {
                 boolean envioAutomatico = request.envioAutomatico() == null ? true : request.envioAutomatico();
                 guardarParametroTp(PARAM_NOTE2, notaDefecto);
                 guardarParametroTp(PARAM_ENVIO_AUTOMATICO, String.valueOf(envioAutomatico));
-                return construirRespuestaDesdeTp(empresa.getIdEmpresa(), cargarParametrosTp());
+                return construirRespuestaDesdeTp(empresa.getIdEmpresa(), cargarParametrosTp(), null, false);
             }
 
             String proveedorCode = limpiar(request.proveedor(), LaFacturaClient.PROVEEDOR, 40).toUpperCase();
@@ -214,7 +222,11 @@ public class FacturacionElectronicaService {
      * Separa estrictamente las transacciones de BD de la llamada HTTP externa al proveedor.
      */
     public DocumentoElectronicoResponse emitirParaVenta(Long facturaVentaId, Long actorId) {
-        EnvioPreparado preparado = txTemplate.execute(status -> prepararEnvio(facturaVentaId, actorId));
+        return emitirParaVenta(facturaVentaId, actorId, null);
+    }
+
+    public DocumentoElectronicoResponse emitirParaVenta(Long facturaVentaId, Long actorId, Long limitePlan) {
+        EnvioPreparado preparado = txTemplate.execute(status -> prepararEnvio(facturaVentaId, actorId, limitePlan));
         if (preparado.yaAceptado() != null) {
             return preparado.yaAceptado();
         }
@@ -263,7 +275,7 @@ public class FacturacionElectronicaService {
         });
     }
 
-    private EnvioPreparado prepararEnvio(Long facturaVentaId, Long actorId) {
+    private EnvioPreparado prepararEnvio(Long facturaVentaId, Long actorId, Long limitePlan) {
         Usuario actor = exigirUsuarioActivo(actorId);
         FacturaVenta factura = facturas.findByIdForUpdate(facturaVentaId)
                 .orElseThrow(() -> new NoSuchElementException("No existe venta " + facturaVentaId));
@@ -294,7 +306,7 @@ public class FacturacionElectronicaService {
             if (!parseBoolean(valor1(tpParams, PARAM_HABILITADO, null), true)) {
                 throw new IllegalStateException("La facturación electrónica está deshabilitada en tp_configuracion");
             }
-            validarCupoDisponible();
+            validarCupoDisponible(limitePlan);
             credenciales = resolverCredencialesDesdeTp(tpParams);
             prefijo = valor1(tpParams, PARAM_PREFIX, "SETP").toUpperCase();
             proveedorCode = LaFacturaClient.PROVEEDOR;
@@ -312,7 +324,7 @@ public class FacturacionElectronicaService {
                 throw new IllegalStateException("Faltan credenciales de API de LaFactura.co en la configuración");
             }
             if (!tpParams.isEmpty()) {
-                validarCupoDisponible();
+                validarCupoDisponible(limitePlan);
             }
             String urlApi = (legacyConfig.getUrlApi() == null || legacyConfig.getUrlApi().isBlank())
                     ? defaultProviderUrl
@@ -526,7 +538,7 @@ public class FacturacionElectronicaService {
     }
 
     private ConfiguracionFacturacionResponse construirRespuestaDesdeTp(
-            Long empresaId, Map<String, TpConfiguracion> tpParams) {
+            Long empresaId, Map<String, TpConfiguracion> tpParams, Long limitePlan, boolean bloqueadoPorDemo) {
         String prefijo = valor1(tpParams, PARAM_PREFIX, "SETP").toUpperCase();
         String ambiente = valor1(tpParams, PARAM_AMBIENTE,
                 "SETP".equalsIgnoreCase(prefijo) ? "PRUEBAS" : "PRODUCCION").toUpperCase();
@@ -538,16 +550,20 @@ public class FacturacionElectronicaService {
         String municipio = valor1(tpParams, PARAM_CUSTOMER_SUBENTITY, "11001");
         String nota = valor1(tpParams, PARAM_NOTE2, null);
 
-        Long limite = null;
+        Long limite = limitePlan;
         Long emitidas = null;
         Long disponibles = null;
         TpConfiguracion cupo = tpParams.get(PARAM_FACTURAS_DISPONIBLES);
         if (cupo != null) {
-            limite = parseLongSafe(cupo.getValor1(), null);
-            emitidas = parseLongSafe(cupo.getValor2(), 0L);
-            if (limite != null && emitidas != null) {
-                disponibles = Math.max(0L, limite - emitidas);
+            if (limite == null) {
+                limite = parseLongSafe(cupo.getValor1(), null);
             }
+            emitidas = parseLongSafe(cupo.getValor2(), 0L);
+        } else if (limite != null) {
+            emitidas = 0L;
+        }
+        if (limite != null && emitidas != null) {
+            disponibles = Math.max(0L, limite - emitidas);
         }
 
         // Nunca se exponen urlApi ni usuarioApi cuando la parametrización técnica reside en tp_configuracion.
@@ -568,7 +584,8 @@ public class FacturacionElectronicaService {
                 limite,
                 emitidas,
                 disponibles,
-                ORIGEN_TP_CONFIGURACION);
+                ORIGEN_TP_CONFIGURACION,
+                bloqueadoPorDemo);
     }
 
     private void guardarParametroTp(String key, String valor1) {
@@ -587,17 +604,17 @@ public class FacturacionElectronicaService {
         tpConfiguraciones.save(entity);
     }
 
-    private void validarCupoDisponible() {
+    private void validarCupoDisponible(Long limitePlan) {
         if (tpConfiguraciones == null) return;
         Optional<TpConfiguracion> cupoOpt = tpConfiguraciones.findByDescripcionParametroForUpdate(PARAM_FACTURAS_DISPONIBLES);
         if (cupoOpt.isEmpty()) return;
         TpConfiguracion cupo = cupoOpt.get();
-        Long limite = parseLongSafe(cupo.getValor1(), null);
+        Long limite = limitePlan != null ? limitePlan : parseLongSafe(cupo.getValor1(), null);
         Long emitidas = parseLongSafe(cupo.getValor2(), 0L);
         if (limite != null && emitidas != null && emitidas >= limite) {
             throw new IllegalStateException(
                     "Se alcanzó el límite de facturas electrónicas disponibles (" + emitidas + "/" + limite
-                            + "). Contacta a soporte para ampliar el cupo.");
+                            + "). Actualiza tu plan o contacta a soporte para ampliar el cupo.");
         }
     }
 
