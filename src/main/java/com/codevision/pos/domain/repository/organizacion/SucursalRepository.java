@@ -15,6 +15,8 @@ import jakarta.persistence.LockModeType;
  */
 @Repository
 public interface SucursalRepository extends JpaRepository<Sucursal, Long> {
+    boolean existsByEmpresa_IdEmpresa(Long empresaId);
+    long countByEmpresa_IdEmpresa(Long empresaId);
     boolean existsByEmpresa_IdEmpresaAndCodigo(Long empresaId, String codigo);
     boolean existsByEmpresa_IdEmpresaAndCodigoAndIdSucursalNot(Long empresaId, String codigo, Long idSucursal);
 
