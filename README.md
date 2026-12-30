@@ -66,6 +66,14 @@ Ubicadas en `src/main/resources/db/migration/` (sincronizadas con `../pos-subscr
 | `V3__harden_pos_operational_model.sql` | Endurecimiento operacional, restricciones e índices. |
 | `V4__electronic_billing_lafactura.sql` | `configuracion_facturacion_electronica` y `documento_electronico` (ADR-015). |
 | `V5__xml_supplier_product_learning.sql` | `producto_proveedor_alias` e índice `idx_pp_proveedor_codigo` (ADR-016). |
+| `V6__tp_configuracion_facturacion.sql` | Tabla `tp_configuracion` para parametrización técnica de Facturación Electrónica (LaFactura.co). |
+| `V7__seed_impuestos_iva_colombia.sql` | Semilla de tarifas de IVA Colombia. |
+| `V8__seed_impuestos_saludables_2026.sql` | Semilla de impuestos saludables vigentes 2026. |
+| `V9__seed_unidades_medida_estandar.sql` | Unidades de medida estándar. |
+| `V10__seed_marcas_colombia.sql` | Catálogo inicial de marcas. |
+| `V11__seed_categorias_subcategorias_colombia.sql` | Catálogo inicial de categorías y subcategorías. |
+| `V12__productos_compuestos.sql` | Soporte para productos compuestos / combos. |
+| `V13__modulo_gastos.sql` | Módulo de gastos operativos (OPEX) y categorías de gasto (ADR-021). |
 
 ---
 
@@ -84,6 +92,8 @@ No incluir credenciales reales en `application.yaml` ni en el repositorio; confi
 | `SPRING_KEY_CLOAK` | URL del servicio `SpringBootKeyCloack` | `http://localhost:9072` |
 | `ELECTRONIC_BILLING_API_URL` | Endpoint API v3.0 de LaFactura.co | `https://wrk.tas-la.com/facturacion.v30/invoice/` |
 | `POS_FE_ENCRYPTION_KEY` | Llave secreta para cifrado AES-256-GCM de claves FE | *(requerida si se usa FE)* |
+| `SUBSCRIPTION_SERVICE_URL` | URL interna de `pos-subscription-service` para límites SaaS | `http://subscription-service.backend:8095` |
+| `SUBSCRIPTION_LIMITS_ENABLED` | Habilita validación server-side de cupos y bloqueo FE en demo | `true` |
 
 Puerto HTTP por defecto: **`8094`**.
 
@@ -93,7 +103,7 @@ Puerto HTTP por defecto: **`8094`**.
 
 ### Requisitos
 - **JDK 27**
-- **MySQL 8** con esquema inicializado (`V1`–`V5`)
+- **MySQL 8** con esquema inicializado (`V1`–`V13`)
 - **Keycloak** (para validación JWT en tiempo de ejecución)
 
 ### Comandos

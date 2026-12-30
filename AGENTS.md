@@ -21,7 +21,7 @@ Ante cualquier desfase documental (tablas, rutas o contratos ausentes), el códi
 ## Organización de paquetes y responsabilidades (`com.codevision.pos`)
 
 - `web/controller`: adaptadores REST bajo `/api/v1/...` y manejo centralizado en `ApiExceptionHandler`. Sin lógica de negocio ni acceso directo a repositorios.
-- `web/security`: extracción del actor autenticado exclusivamente desde el JWT (`AuthenticatedActor`).
+- `web/security`: extracción del actor autenticado exclusivamente desde el JWT (`AuthenticatedActor`). Resuelve el `id_usuario` local del tenant por `sub` (`keycloak_user_id`), luego `id_empresa + usuario_login`, luego `correo`, con fallback al `identifier` numérico (nunca asumir que el `identifier` global de `manager_access` equivale a `usuario.id_usuario`).
 - `domain/service` y `domain/service/dto`: servicios transaccionales, validaciones de negocio, cálculo fiscal y DTOs tipados (Java records). No exponer entidades JPA en contratos HTTP.
 - `domain/repository`: interfaces Spring Data JPA y consultas de bloqueo (`findForUpdate`, FEFO).
 - `domain/entity`: mapeo JPA por dominio (`catalogo`, `terceros`, `compras`, `inventario`, `ventas`, `caja`, `pagos`, `devoluciones`, `promociones`, `organizacion`, `analitica`). Mantener `@ManyToOne(fetch = FetchType.LAZY)` y evitar entidades huérfanas sin correspondencia en esquema.
@@ -37,7 +37,9 @@ Ante cualquier desfase documental (tablas, rutas o contratos ausentes), el códi
 
 ## Reglas de dominio, transacciones y persistencia
 
-- **Persistencia:** `spring.jpa.open-in-view: false` y `ddl-auto: none`. No modificar tablas ni columnas sin ADR y script de migración Flyway verificado en `src/main/resources/db/migration/` (`V1`–`V5`, sincronizado con `../pos-subscription-service/src/main/resources/db/migration/tenant/`).
+- **Persistencia:** `spring.jpa.open-in-view: false` y `ddl-auto: none`. No modificar tablas ni columnas sin ADR y script de migración Flyway verificado en `src/main/resources/db/migration/` (`V1`–`V13`, sincronizado con `../pos-subscription-service/src/main/resources/db/migration/tenant/`). Nunca editar migraciones `V{N}` ya aplicadas en producción (crear siempre `V{N+1}`).
+- **Bootstrap idempotente del tenant (`UsuarioService.sincronizar`):** al primer login, si la `Empresa` no existe se crea con los datos del JWT; si no tiene ninguna sucursal, crea automáticamente `Sucursal "Principal"` (`SUC-001`), `Bodega "Bodega Principal"` (`BOD-001`, tipo `VENTA`) y `Caja "Caja Principal"` (`CAJA-001`).
+- **Límites SaaS en servidor (`PlanLimitsService`):** validar cupos de `sucursales`, `bodegas`, `cajas` y `max_documentos_fe` (y bloqueo `403` de configuración/emisión de Facturación Electrónica en cuentas demo/`TRIAL`) consultando `pos-subscription-service` **fuera** de transacciones de BD abiertas.
 - **Inventario y concurrencia:**
   - `InventarioService` es el único servicio autorizado para modificar existencias, lotes y `movimiento_inventario`.
   - Prohibido stock negativo; los productos con `controlaVencimiento=true` deben consumir lotes por **FEFO** rechazando lotes vencidos.
