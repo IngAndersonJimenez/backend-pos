@@ -143,6 +143,9 @@ public class CajaService {
                         + " del " + abiertaUsuario.getFechaApertura().toLocalDate()
                         + " pendiente de cierre. Debes reportar el cierre del día anterior antes de abrir una nueva caja.");
             }
+            throw new IllegalStateException("Ya tienes una sesión de caja abierta en la caja "
+                    + abiertaUsuario.getCaja().getCodigo()
+                    + ". Debes cerrarla antes de abrir otra caja.");
         }
 
         CajaSesion sesion = new CajaSesion();
@@ -160,10 +163,6 @@ public class CajaService {
         List<CajaSesion> delUsuario = sesiones.findAbiertasPorUsuario(actor.getIdUsuario(), "ABIERTA");
         if (!delUsuario.isEmpty()) {
             return respuesta(delUsuario.get(0));
-        }
-        List<CajaSesion> deLaEmpresa = sesiones.findAbiertasPorEmpresa(actor.getEmpresa().getIdEmpresa(), "ABIERTA");
-        if (!deLaEmpresa.isEmpty()) {
-            return respuesta(deLaEmpresa.get(0));
         }
         throw new NoSuchElementException("No hay una sesión de caja abierta actualmente");
     }

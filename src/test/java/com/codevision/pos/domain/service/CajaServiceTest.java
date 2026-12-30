@@ -130,6 +130,31 @@ class CajaServiceTest {
     }
 
     @Test
+    void abrirSesionRechazaSiUsuarioYaTieneOtraCajaAbiertaHoy() {
+        Empresa empresa = new Empresa(); empresa.setIdEmpresa(1L);
+        Sucursal sucursal = new Sucursal(); sucursal.setIdSucursal(1L); sucursal.setEmpresa(empresa);
+        Caja caja1 = new Caja(); caja1.setIdCaja(1L); caja1.setSucursal(sucursal); caja1.setCodigo("CAJA-01"); caja1.setActiva(true);
+        Caja caja2 = new Caja(); caja2.setIdCaja(2L); caja2.setSucursal(sucursal); caja2.setCodigo("CAJA-02"); caja2.setActiva(true);
+        Usuario usuario = new Usuario(); usuario.setIdUsuario(1L); usuario.setEmpresa(empresa); usuario.setActivo(true);
+
+        CajaSesion hoyCaja1 = new CajaSesion();
+        hoyCaja1.setIdCajaSesion(10L);
+        hoyCaja1.setCaja(caja1);
+        hoyCaja1.setEstado("ABIERTA");
+        hoyCaja1.setFechaApertura(LocalDateTime.now());
+
+        when(usuarios.findById(1L)).thenReturn(Optional.of(usuario));
+        when(cajas.findByIdForUpdate(2L)).thenReturn(Optional.of(caja2));
+        when(sesiones.findFirstByCaja_IdCajaAndEstadoOrderByFechaAperturaDesc(2L, "ABIERTA")).thenReturn(Optional.empty());
+        when(sesiones.findAbiertasPorUsuario(1L, "ABIERTA")).thenReturn(List.of(hoyCaja1));
+
+        assertThatThrownBy(() -> service.abrirSesion(new AperturaCajaRequest(2L, BigDecimal.TEN), 1L))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("CAJA-01")
+                .hasMessageContaining("cerrarla");
+    }
+
+    @Test
     void consultarSesionAbiertaActualDevuelveSesionActivaYMarcaRequiereCierreAnterior() {
         Empresa empresa = new Empresa(); empresa.setIdEmpresa(1L);
         Sucursal sucursal = new Sucursal(); sucursal.setIdSucursal(1L); sucursal.setEmpresa(empresa);
@@ -151,6 +176,20 @@ class CajaServiceTest {
         assertThat(response.id()).isEqualTo(2L);
         assertThat(response.estado()).isEqualTo("ABIERTA");
         assertThat(response.requiereCierreAnterior()).isTrue();
+    }
+
+    @Test
+    void consultarSesionAbiertaActualNoUsaFallbackDeEmpresa() {
+        Empresa empresa = new Empresa(); empresa.setIdEmpresa(1L);
+        Usuario usuario = new Usuario(); usuario.setIdUsuario(2L); usuario.setEmpresa(empresa); usuario.setActivo(true);
+
+        when(usuarios.findById(2L)).thenReturn(Optional.of(usuario));
+        when(sesiones.findAbiertasPorUsuario(2L, "ABIERTA")).thenReturn(List.of());
+
+        assertThatThrownBy(() -> service.consultarSesionAbiertaActual(2L))
+                .isInstanceOf(java.util.NoSuchElementException.class)
+                .hasMessageContaining("No hay una sesión de caja abierta actualmente");
+        verify(sesiones, never()).findAbiertasPorEmpresa(any(), any());
     }
 
     @Test
