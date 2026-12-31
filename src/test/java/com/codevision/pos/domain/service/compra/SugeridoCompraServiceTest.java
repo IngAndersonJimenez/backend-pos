@@ -267,6 +267,80 @@ class SugeridoCompraServiceTest {
     }
 
     @Test
+    void usaMesEnCursoProrrateadoYCalculaTresEscenariosCuandoNoHayMesesCerrados() {
+        Producto p1 = producto(1L, "SKU-NEW", "Producto Tienda Nueva");
+        Inventario inv1 = inventario(p1, bodega, "2.000", "1000.0000");
+
+        int dias = Math.max(1, java.time.LocalDate.now().getDayOfMonth());
+        BigDecimal qtyMesActual = BigDecimal.valueOf(dias * 2L); // DDP exacto = 2.000/día
+
+        DetalleFacturaVentaRepository.VentaMesActualProjection actualProj =
+                new DetalleFacturaVentaRepository.VentaMesActualProjection() {
+                    @Override public Long getProductoId() { return 1L; }
+                    @Override public BigDecimal getCantidadVendida() { return qtyMesActual; }
+                    @Override public BigDecimal getValorVendido() { return new BigDecimal("50000.00"); }
+                };
+
+        when(usuarioRepository.findById(5L)).thenReturn(Optional.of(actor));
+        when(bodegaRepository.findById(100L)).thenReturn(Optional.of(bodega));
+        when(inventarioRepository.findAllActivosNoCompuestosByBodega(100L)).thenReturn(List.of(inv1));
+        when(abastecimientoRepository.findAllByIdBodega(100L)).thenReturn(List.of());
+        when(productoProveedorRepository.findAllActivosConPresentacion()).thenReturn(List.of());
+        when(proveedorRepository.findAll()).thenReturn(List.of());
+        when(detalleVentaRepository.ventasMensualesPorBodega(eq(1L), eq(100L), any(), any())).thenReturn(List.of());
+        when(detalleVentaRepository.ventasMesActualPorBodega(eq(1L), eq(100L), any(), any())).thenReturn(List.of(actualProj));
+        when(detalleOrdenCompraRepository.stockEnTransitoPorBodega(1L, 100L)).thenReturn(List.of());
+
+        SugeridoCompraResponse resp = service.calcular(100L, null, 6, 30, new BigDecimal("1.645"), "TOTAL", null, false, null, null, 5L);
+
+        assertThat(resp.tipoSugerido()).isEqualTo("TOTAL");
+        assertThat(resp.totalClaseA()).isEqualTo(1);
+        SugeridoCompraItemResponse item = resp.items().get(0);
+        assertThat(item.origenCalculo()).isEqualTo("MES_EN_CURSO_PRORRATEADO");
+        assertThat(item.claseAbc()).isEqualTo("A");
+        assertThat(item.demandaDiariaPromedio()).isEqualByComparingTo("2.000");
+        assertThat(item.sugeridoTotalPresentacion()).isGreaterThan(item.sugeridoIntermedioPresentacion());
+        assertThat(item.sugeridoIntermedioPresentacion()).isGreaterThan(item.sugeridoMinimoPresentacion());
+    }
+
+    @Test
+    void aplicaNivelServicioZAutomaticoPorClaseAbc() {
+        Producto pA = producto(1L, "SKU-A", "Clase A");
+        Producto pB = producto(2L, "SKU-B", "Clase B");
+        Producto pC = producto(3L, "SKU-C", "Clase C");
+
+        YearMonth ultimoCerrado = YearMonth.now().minusMonths(1);
+        List<DetalleFacturaVentaRepository.VentaMensualProductoProjection> ventas = List.of(
+                ventaProj(1L, ultimoCerrado.getYear(), ultimoCerrado.getMonthValue(), "50", "820.00"),
+                ventaProj(2L, ultimoCerrado.getYear(), ultimoCerrado.getMonthValue(), "20", "140.00"),
+                ventaProj(3L, ultimoCerrado.getYear(), ultimoCerrado.getMonthValue(), "5", "40.00")
+        );
+
+        when(usuarioRepository.findById(5L)).thenReturn(Optional.of(actor));
+        when(bodegaRepository.findById(100L)).thenReturn(Optional.of(bodega));
+        when(inventarioRepository.findAllActivosNoCompuestosByBodega(100L)).thenReturn(List.of(
+                inventario(pA, bodega, "10.000", "10.0000"),
+                inventario(pB, bodega, "10.000", "10.0000"),
+                inventario(pC, bodega, "10.000", "10.0000")
+        ));
+        when(abastecimientoRepository.findAllByIdBodega(100L)).thenReturn(List.of());
+        when(productoProveedorRepository.findAllActivosConPresentacion()).thenReturn(List.of());
+        when(proveedorRepository.findAll()).thenReturn(List.of());
+        when(detalleVentaRepository.ventasMensualesPorBodega(eq(1L), eq(100L), any(), any())).thenReturn(ventas);
+        when(detalleVentaRepository.ventasMesActualPorBodega(eq(1L), eq(100L), any(), any())).thenReturn(List.of());
+        when(detalleOrdenCompraRepository.stockEnTransitoPorBodega(1L, 100L)).thenReturn(List.of());
+
+        SugeridoCompraResponse resp = service.calcular(
+                100L, null, 6, 30, new BigDecimal("1.645"), true, "INTERMEDIO", null, false, null, null, 5L);
+
+        assertThat(resp.usarZPorAbc()).isTrue();
+        var bySku = resp.items().stream().collect(java.util.stream.Collectors.toMap(SugeridoCompraItemResponse::sku, i -> i));
+        assertThat(bySku.get("SKU-A").nivelServicioZAplicado()).isEqualByComparingTo("2.330");
+        assertThat(bySku.get("SKU-B").nivelServicioZAplicado()).isEqualByComparingTo("1.645");
+        assertThat(bySku.get("SKU-C").nivelServicioZAplicado()).isEqualByComparingTo("1.280");
+    }
+
+    @Test
     void crearBorradoresAgrupaLineasPorProveedor() {
         when(usuarioRepository.findById(5L)).thenReturn(Optional.of(actor));
         when(bodegaRepository.findById(100L)).thenReturn(Optional.of(bodega));

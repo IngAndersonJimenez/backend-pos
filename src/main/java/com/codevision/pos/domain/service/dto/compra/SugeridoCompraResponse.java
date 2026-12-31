@@ -11,6 +11,7 @@ public record SugeridoCompraResponse(
         int mesesHistorial,
         int diasCobertura,
         BigDecimal nivelServicioZ,
+        boolean usarZPorAbc,
         String tipoSugerido,
         int totalEvaluados,
         int totalCriticos,
