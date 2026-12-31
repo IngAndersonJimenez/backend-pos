@@ -43,6 +43,9 @@ public class SugeridoCompraService {
     public static final int DEFAULT_DIAS_COBERTURA = 30;
     public static final String DEFAULT_TIPO_SUGERIDO = "INTERMEDIO";
     public static final BigDecimal DEFAULT_NIVEL_SERVICIO_Z = new BigDecimal("1.645"); // 95%
+    public static final BigDecimal Z_CLASE_A = new BigDecimal("2.330"); // 99%
+    public static final BigDecimal Z_CLASE_B = new BigDecimal("1.645"); // 95%
+    public static final BigDecimal Z_CLASE_C = new BigDecimal("1.280"); // 90%
     private static final int DEFAULT_DIAS_REPOSICION = 7;
     private static final BigDecimal FACTOR_COBERTURA_TOTAL = new BigDecimal("1.25");
     private static final BigDecimal CIEN = new BigDecimal("100");
@@ -100,12 +103,31 @@ public class SugeridoCompraService {
                                            String prioridadFiltro,
                                            String q,
                                            Long usuarioId) {
+        return calcular(bodegaId, proveedorId, mesesHistorialParam, diasCoberturaParam,
+                nivelServicioZParam, Boolean.FALSE, tipoSugeridoParam, claseAbcFiltro,
+                soloReponer, prioridadFiltro, q, usuarioId);
+    }
+
+    @Transactional(readOnly = true)
+    public SugeridoCompraResponse calcular(Long bodegaId,
+                                           Long proveedorId,
+                                           Integer mesesHistorialParam,
+                                           Integer diasCoberturaParam,
+                                           BigDecimal nivelServicioZParam,
+                                           Boolean usarZPorAbcParam,
+                                           String tipoSugeridoParam,
+                                           String claseAbcFiltro,
+                                           Boolean soloReponer,
+                                           String prioridadFiltro,
+                                           String q,
+                                           Long usuarioId) {
         if (bodegaId == null) {
             throw new IllegalArgumentException("La bodega es obligatoria para calcular el sugerido de compras");
         }
         int mesesHistorial = normalizarMeses(mesesHistorialParam);
         int diasCobertura = normalizarDiasCobertura(diasCoberturaParam);
         BigDecimal nivelServicioZ = normalizarZ(nivelServicioZParam);
+        boolean usarZPorAbc = Boolean.TRUE.equals(usarZPorAbcParam);
         String tipoSugerido = normalizarTipoSugerido(tipoSugeridoParam);
         String claseAbcNorm = (claseAbcFiltro == null || claseAbcFiltro.isBlank())
                 ? null : claseAbcFiltro.trim().toUpperCase(Locale.ROOT);
@@ -170,7 +192,38 @@ public class SugeridoCompraService {
             }
         }
 
-        // 2b. Clasificación ABC (Pareto 80 / 15 / 5 por valor de venta en la ventana).
+        // 2b. Fallback para tiendas nuevas / productos sin meses cerrados: ventas del mes en curso prorrateadas.
+        LocalDate hoy = LocalDate.now();
+        int diasTranscurridos = Math.max(1, hoy.getDayOfMonth());
+        LocalDateTime inicioMesActual = mesActual.atDay(1).atStartOfDay();
+        LocalDateTime finMesActualExclusivo = mesActual.plusMonths(1).atDay(1).atStartOfDay();
+
+        Map<Long, BigDecimal> qtyMesActual = new HashMap<>();
+        Map<Long, BigDecimal> valorMesActual = new HashMap<>();
+        for (DetalleFacturaVentaRepository.VentaMesActualProjection row :
+                detalleVentaRepository.ventasMesActualPorBodega(empresaId, bodegaId, inicioMesActual, finMesActualExclusivo)) {
+            if (row.getProductoId() == null) {
+                continue;
+            }
+            BigDecimal qty = row.getCantidadVendida() == null ? BigDecimal.ZERO : row.getCantidadVendida();
+            BigDecimal valor = row.getValorVendido() == null ? BigDecimal.ZERO : row.getValorVendido();
+            if (qty.signum() > 0) {
+                qtyMesActual.put(row.getProductoId(), qty);
+            }
+            if (valor.signum() > 0) {
+                valorMesActual.put(row.getProductoId(), valor);
+            }
+        }
+
+        // Si no hubo ventas en meses cerrados, usar el valor del mes en curso para calcular la clasificación ABC.
+        if (totalVentasBodega.signum() <= 0 && !valorMesActual.isEmpty()) {
+            valorVentaPorProducto.putAll(valorMesActual);
+            for (BigDecimal v : valorMesActual.values()) {
+                totalVentasBodega = totalVentasBodega.add(v);
+            }
+        }
+
+        // 2c. Clasificación ABC (Pareto 80 / 15 / 5 por valor de venta en la ventana).
         Map<Long, String> claseAbcMap = clasificarAbc(inventarios, valorVentaPorProducto, totalVentasBodega);
         int totalClaseA = 0;
         int totalClaseB = 0;
@@ -218,10 +271,35 @@ public class SugeridoCompraService {
             BigDecimal cantidadSeguridadCfg = pa != null ? safeQty(pa.getCantidadSeguridad()) : ZERO_QTY;
             int diasReposicion = resolverDiasReposicion(pa, pp);
 
+            String claseAbc = claseAbcMap.getOrDefault(productoId, "C");
+            BigDecimal zAplicado = usarZPorAbc ? resolverZPorAbc(claseAbc) : nivelServicioZ;
+
             Map<YearMonth, BigDecimal> serieProducto = ventasMensuales.getOrDefault(productoId, Map.of());
             ForecastStrategy.ForecastResult forecast = forecastStrategy.evaluar(
-                    serieProducto, ultimoMesCerrado, mesesHistorial, diasReposicion, diasCobertura, nivelServicioZ
+                    serieProducto, ultimoMesCerrado, mesesHistorial, diasReposicion, diasCobertura, zAplicado
             );
+
+            // Fallback: si el producto no tiene meses cerrados con venta pero sí vendió en el mes en curso, prorratear.
+            boolean usandoMesActual = false;
+            if (forecast.mesesObservados() == 0 && qtyMesActual.containsKey(productoId)) {
+                BigDecimal qtyActual = qtyMesActual.get(productoId);
+                BigDecimal ddpActual = qtyActual.divide(BigDecimal.valueOf(diasTranscurridos), 3, RoundingMode.HALF_UP);
+                BigDecimal mensualActual = ddpActual.multiply(BigDecimal.valueOf(30)).setScale(3, RoundingMode.HALF_UP);
+                int horizonteDias = Math.max(1, diasReposicion + diasCobertura);
+                BigDecimal horizonteActual = ddpActual.multiply(BigDecimal.valueOf(horizonteDias)).setScale(3, RoundingMode.HALF_UP);
+                forecast = new ForecastStrategy.ForecastResult(
+                        1,
+                        ddpActual,
+                        mensualActual,
+                        horizonteActual,
+                        ZERO_QTY,
+                        null,
+                        null,
+                        null,
+                        ForecastStrategy.NivelConfianza.BAJA
+                );
+                usandoMesActual = true;
+            }
 
             // Stock de seguridad efectivo: el mayor entre el estadístico y el configurado manualmente.
             BigDecimal stockSeguridadAplicado = forecast.stockSeguridadEstadistico().max(cantidadSeguridadCfg)
@@ -244,7 +322,7 @@ public class SugeridoCompraService {
                 if (stockMaximo != null && stockMaximo.signum() > 0) {
                     objetivoIntermedio = objetivoIntermedio.max(stockMaximo);
                 }
-                origenCalculo = "FORECAST_ESTADISTICO";
+                origenCalculo = usandoMesActual ? "MES_EN_CURSO_PRORRATEADO" : "FORECAST_ESTADISTICO";
             } else if (stockMaximo != null && stockMaximo.signum() > 0) {
                 objetivoIntermedio = stockMaximo;
                 origenCalculo = "PARAMETRO_MAXIMO";
@@ -260,7 +338,6 @@ public class SugeridoCompraService {
 
             BigDecimal diasStock = calcularDiasStock(stockEfectivo, forecast.demandaDiariaPromedio());
             String prioridad = clasificarPrioridad(stockEfectivo, stockMaximo, puntoReorden, diasStock, diasReposicion);
-            String claseAbc = claseAbcMap.getOrDefault(productoId, "C");
             BigDecimal valorVentaProducto = valorVentaPorProducto.getOrDefault(productoId, ZERO_MONEY)
                     .setScale(2, RoundingMode.HALF_UP);
             BigDecimal participacionPct = totalVentasBodega.signum() > 0
@@ -340,6 +417,7 @@ public class SugeridoCompraService {
                     cantidadSeguridadCfg,
                     forecast.stockSeguridadEstadistico(),
                     stockSeguridadAplicado,
+                    zAplicado,
                     diasReposicion,
                     forecast.mesesObservados(),
                     forecast.demandaDiariaPromedio(),
@@ -408,6 +486,7 @@ public class SugeridoCompraService {
                 mesesHistorial,
                 diasCobertura,
                 nivelServicioZ,
+                usarZPorAbc,
                 tipoSugerido,
                 inventarios.size(),
                 totalCriticos,
@@ -667,6 +746,14 @@ public class SugeridoCompraService {
             throw new IllegalArgumentException("Tipo de sugerido inválido. Usa: MINIMO, INTERMEDIO o TOTAL");
         }
         return norm;
+    }
+
+    private BigDecimal resolverZPorAbc(String claseAbc) {
+        return switch (claseAbc) {
+            case "A" -> Z_CLASE_A;
+            case "B" -> Z_CLASE_B;
+            default -> Z_CLASE_C;
+        };
     }
 
     private BigDecimal safeQty(BigDecimal value) {

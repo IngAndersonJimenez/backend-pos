@@ -22,6 +22,7 @@ public record SugeridoCompraItemResponse(
         BigDecimal cantidadSeguridadConfig,
         BigDecimal stockSeguridadEstadistico,
         BigDecimal stockSeguridadAplicado,
+        BigDecimal nivelServicioZAplicado,
         Integer diasReposicion,
         Integer mesesObservados,
         BigDecimal demandaDiariaPromedio,
