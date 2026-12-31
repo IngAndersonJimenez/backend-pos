@@ -192,7 +192,37 @@ class PlanLimitsServiceTest {
     void noConsultaSiValidacionEstaDeshabilitada() {
         PlanLimitsService disabled = new PlanLimitsService(restClient, sucursales, bodegas, cajas, "http://sub:8095", false);
         assertThatCode(() -> disabled.validarCreacionCaja(null, 16L)).doesNotThrowAnyException();
+        assertThatCode(() -> disabled.validarPlanPosTotal(null, "Sugerido de compras")).doesNotThrowAnyException();
         verifyNoInteractions(restClient);
+    }
+
+    @Test
+    void validarPlanPosTotalPermiteSoloPosTotalNoDemo() {
+        Jwt jwt = Jwt.withTokenValue("mock-token")
+                .header("alg", "none")
+                .subject("kc-sub")
+                .claim("identifier", "16")
+                .issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(3600))
+                .build();
+
+        stubPlan("POS Total", 5, 5, 10, 900, "approved", "ACTIVA");
+        assertThatCode(() -> service.validarPlanPosTotal(jwt, "Sugerido de compras")).doesNotThrowAnyException();
+
+        stubPlan("POS Medio", 1, 1, 3, 600, "approved", "ACTIVA");
+        assertThatThrownBy(() -> service.validarPlanPosTotal(jwt, "Sugerido de compras"))
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessageContaining("POS Total");
+
+        stubPlan("POS Básico", 1, 1, 1, 300, "approved", "ACTIVA");
+        assertThatThrownBy(() -> service.validarPlanPosTotal(jwt, "Órdenes de compra"))
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessageContaining("POS Total");
+
+        stubPlan("POS Total", 5, 5, 10, 900, "demo", "TRIAL");
+        assertThatThrownBy(() -> service.validarPlanPosTotal(jwt, "Órdenes de compra"))
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessageContaining("POS Total");
     }
 
     private void stubPlan(String name, int maxSucursales, int maxBodegas, int maxCajas) {
