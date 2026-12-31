@@ -1,6 +1,7 @@
 package com.codevision.pos.web.controller;
 
 import com.codevision.pos.domain.service.CompraService;
+import com.codevision.pos.domain.service.compra.ImportadorFacturaPdfDianService;
 import com.codevision.pos.domain.service.compra.ImportadorFacturaXmlService;
 import com.codevision.pos.domain.service.dto.compra.*;
 import com.codevision.pos.web.security.AuthenticatedActor;
@@ -22,13 +23,16 @@ import java.time.LocalDate;
 public class CompraController {
     private final CompraService compraService;
     private final ImportadorFacturaXmlService importadorXmlService;
+    private final ImportadorFacturaPdfDianService importadorPdfService;
     private final AuthenticatedActor actor;
 
     public CompraController(CompraService compraService,
                             ImportadorFacturaXmlService importadorXmlService,
+                            ImportadorFacturaPdfDianService importadorPdfService,
                             AuthenticatedActor actor) {
         this.compraService = compraService;
         this.importadorXmlService = importadorXmlService;
+        this.importadorPdfService = importadorPdfService;
         this.actor = actor;
     }
 
@@ -53,6 +57,16 @@ public class CompraController {
             throw new IllegalArgumentException("Debes adjuntar un archivo .xml o .zip de factura electrónica");
         }
         return importadorXmlService.analizarArchivo(archivo.getOriginalFilename(), archivo.getBytes(), actor.userId(jwt));
+    }
+
+    @PostMapping(value = "/importar-pdf", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ImportacionFacturaXmlResponse importarPdf(
+            @RequestPart("archivo") MultipartFile archivo,
+            @AuthenticationPrincipal Jwt jwt) throws IOException {
+        if (archivo == null || archivo.isEmpty()) {
+            throw new IllegalArgumentException("Debes adjuntar un archivo .pdf de Representación Gráfica DIAN");
+        }
+        return importadorPdfService.analizarPdf(archivo.getOriginalFilename(), archivo.getBytes(), actor.userId(jwt));
     }
 
     @PostMapping
