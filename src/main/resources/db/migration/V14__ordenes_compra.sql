@@ -1,11 +1,11 @@
 -- V14: Planificacion de compras y ordenes de compra (OC) con trazabilidad a factura_compra
 
 CREATE TABLE IF NOT EXISTS orden_compra (
-    id_orden_compra BIGINT NOT NULL AUTO_INCREMENT,
-    id_empresa BIGINT NOT NULL,
-    id_sucursal BIGINT NOT NULL,
-    id_bodega BIGINT NOT NULL,
-    id_proveedor BIGINT NOT NULL,
+    id_orden_compra BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    id_empresa BIGINT UNSIGNED NOT NULL,
+    id_sucursal BIGINT UNSIGNED NOT NULL,
+    id_bodega BIGINT UNSIGNED NOT NULL,
+    id_proveedor BIGINT UNSIGNED NOT NULL,
     numero_orden VARCHAR(60) NOT NULL,
     estado ENUM('BORRADOR','APROBADA','ENVIADA','RECIBIDA_PARCIAL','RECIBIDA_TOTAL','CANCELADA') NOT NULL DEFAULT 'BORRADOR',
     fecha_emision DATE NOT NULL,
@@ -13,8 +13,8 @@ CREATE TABLE IF NOT EXISTS orden_compra (
     subtotal DECIMAL(18,2) NOT NULL DEFAULT 0.00,
     total DECIMAL(18,2) NOT NULL DEFAULT 0.00,
     observacion VARCHAR(250) NULL,
-    id_usuario_crea BIGINT NULL,
-    id_usuario_aprueba BIGINT NULL,
+    id_usuario_crea BIGINT UNSIGNED NULL,
+    id_usuario_aprueba BIGINT UNSIGNED NULL,
     fecha_aprobacion DATETIME NULL,
     fecha_envio DATETIME NULL,
     creado_en DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -39,10 +39,10 @@ CREATE TABLE IF NOT EXISTS orden_compra (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS detalle_orden_compra (
-    id_detalle_orden_compra BIGINT NOT NULL AUTO_INCREMENT,
-    id_orden_compra BIGINT NOT NULL,
-    id_producto BIGINT NOT NULL,
-    id_presentacion BIGINT NULL,
+    id_detalle_orden_compra BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    id_orden_compra BIGINT UNSIGNED NOT NULL,
+    id_producto BIGINT UNSIGNED NOT NULL,
+    id_presentacion BIGINT UNSIGNED NULL,
     factor_a_base DECIMAL(18,6) NOT NULL DEFAULT 1.000000,
     cantidad_ordenada DECIMAL(18,3) NOT NULL,
     cantidad_recibida DECIMAL(18,3) NOT NULL DEFAULT 0.000,
@@ -73,7 +73,7 @@ SET @col_exists := (
 );
 SET @sql_add_col := IF(
     @col_exists = 0,
-    'ALTER TABLE factura_compra ADD COLUMN id_orden_compra BIGINT NULL AFTER id_proveedor, ADD KEY idx_fc_orden_compra (id_orden_compra), ADD CONSTRAINT fk_fc_orden_compra FOREIGN KEY (id_orden_compra) REFERENCES orden_compra (id_orden_compra)',
+    'ALTER TABLE factura_compra ADD COLUMN id_orden_compra BIGINT UNSIGNED NULL AFTER id_proveedor, ADD KEY idx_fc_orden_compra (id_orden_compra), ADD CONSTRAINT fk_fc_orden_compra FOREIGN KEY (id_orden_compra) REFERENCES orden_compra (id_orden_compra)',
     'SELECT 1'
 );
 PREPARE stmt FROM @sql_add_col;
