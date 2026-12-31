@@ -136,4 +136,14 @@ public interface InventarioRepository extends JpaRepository<Inventario, Long> {
                                                                         @Param("desde") java.time.LocalDateTime desde,
                                                                         @Param("hasta") java.time.LocalDateTime hasta,
                                                                         @Param("limite") int limite);
+
+    @Query("""
+            select i from Inventario i
+            join fetch i.producto p
+            where i.bodega.idBodega = :bodegaId
+              and p.activo = true
+              and (p.esCompuesto = false or p.esCompuesto is null)
+            order by p.descripcion asc
+            """)
+    java.util.List<Inventario> findAllActivosNoCompuestosByBodega(@Param("bodegaId") Long bodegaId);
 }

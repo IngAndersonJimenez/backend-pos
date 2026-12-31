@@ -91,6 +91,23 @@ public class PlanLimitsService {
     }
 
     /**
+     * Exige que el plan activo sea POS Total (no demo) para acceder a funcionalidades avanzadas
+     * de compras (Sugerido de Compras y Órdenes de Compra). Debe invocarse fuera de transacciones BD.
+     */
+    public void validarPlanPosTotal(Jwt jwt, String funcionalidad) {
+        if (!limitsEnabled) return;
+        Long empresaId = extraerEmpresaIdDesdeJwt(jwt);
+        PlanQuota quota = consultarCuposPlanActivo(jwt, empresaId);
+        String planName = quota.planName() != null ? quota.planName().trim() : "";
+        boolean esPosTotal = !quota.esPlanDemo() && "POS Total".equalsIgnoreCase(planName);
+        if (!esPosTotal) {
+            throw new AccessDeniedException(
+                    "La funcionalidad '" + funcionalidad + "' está disponible únicamente en el plan POS Total. "
+                            + "Tu plan actual es '" + (planName.isEmpty() ? "desconocido" : planName) + "'.");
+        }
+    }
+
+    /**
      * Obtiene el cupo de documentos electrónicos (FE) del plan activo (fail-closed si falla la consulta).
      * Retorna null si la validación de límites está deshabilitada o el plan no define cupo.
      */

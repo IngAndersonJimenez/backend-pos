@@ -33,6 +33,9 @@ public class FacturaCompra {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "id_proveedor", referencedColumnName = "id_proveedor", nullable = false)
     private Proveedor proveedor;
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "id_orden_compra", referencedColumnName = "id_orden_compra", nullable = true)
+    private OrdenCompra ordenCompra;
     @Column(name = "numero_factura", length = 80, nullable = false)
     private String numeroFactura;
     @Column(name = "fecha_emision", nullable = false)

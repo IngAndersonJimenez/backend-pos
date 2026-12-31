@@ -90,4 +90,32 @@ public interface DetalleFacturaVentaRepository extends JpaRepository<DetalleFact
     RentabilidadVentasProjection resumirRentabilidadVentas(@Param("empresaId") Long empresaId,
                                                            @Param("desde") LocalDateTime desde,
                                                            @Param("hasta") LocalDateTime hasta);
+
+    interface VentaMensualProductoProjection {
+        Long getProductoId();
+        Integer getAnio();
+        Integer getMes();
+        java.math.BigDecimal getCantidadVendida();
+    }
+
+    @Query(value = """
+            SELECT d.id_producto AS productoId,
+                   YEAR(f.fecha_venta) AS anio,
+                   MONTH(f.fecha_venta) AS mes,
+                   COALESCE(SUM(d.cantidad_base), 0) AS cantidadVendida
+            FROM detalle_factura_venta d
+            JOIN factura_venta f ON f.id_factura_venta = d.id_factura_venta
+            JOIN sucursal s ON s.id_sucursal = f.id_sucursal
+            WHERE s.id_empresa = :empresaId
+              AND f.id_bodega = :bodegaId
+              AND f.estado = 'PAGADA'
+              AND f.fecha_venta >= :desde
+              AND f.fecha_venta < :hastaExclusiva
+            GROUP BY d.id_producto, YEAR(f.fecha_venta), MONTH(f.fecha_venta)
+            ORDER BY d.id_producto ASC, anio ASC, mes ASC
+            """, nativeQuery = true)
+    List<VentaMensualProductoProjection> ventasMensualesPorBodega(@Param("empresaId") Long empresaId,
+                                                                  @Param("bodegaId") Long bodegaId,
+                                                                  @Param("desde") LocalDateTime desde,
+                                                                  @Param("hastaExclusiva") LocalDateTime hastaExclusiva);
 }
