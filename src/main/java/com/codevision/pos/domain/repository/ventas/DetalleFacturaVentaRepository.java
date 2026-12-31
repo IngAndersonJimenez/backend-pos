@@ -96,13 +96,15 @@ public interface DetalleFacturaVentaRepository extends JpaRepository<DetalleFact
         Integer getAnio();
         Integer getMes();
         java.math.BigDecimal getCantidadVendida();
+        java.math.BigDecimal getValorVendido();
     }
 
     @Query(value = """
             SELECT d.id_producto AS productoId,
                    YEAR(f.fecha_venta) AS anio,
                    MONTH(f.fecha_venta) AS mes,
-                   COALESCE(SUM(d.cantidad_base), 0) AS cantidadVendida
+                   COALESCE(SUM(d.cantidad_base), 0) AS cantidadVendida,
+                   COALESCE(SUM(d.total), 0) AS valorVendido
             FROM detalle_factura_venta d
             JOIN factura_venta f ON f.id_factura_venta = d.id_factura_venta
             JOIN sucursal s ON s.id_sucursal = f.id_sucursal

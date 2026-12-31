@@ -99,7 +99,7 @@ class SugeridoCompraServiceTest {
         when(usuarioRepository.findById(5L)).thenReturn(Optional.of(actor));
         when(bodegaRepository.findById(100L)).thenReturn(Optional.of(bodega));
 
-        assertThatThrownBy(() -> service.calcular(100L, null, 6, 15, null, false, null, null, 5L))
+        assertThatThrownBy(() -> service.calcular(100L, null, 6, 15, null, null, null, false, null, null, 5L))
                 .isInstanceOf(AccessDeniedException.class);
     }
 
@@ -139,7 +139,7 @@ class SugeridoCompraServiceTest {
 
         YearMonth ultimoCerrado = YearMonth.now().minusMonths(1);
         DetalleFacturaVentaRepository.VentaMensualProductoProjection v1 =
-                ventaProj(1L, ultimoCerrado.getYear(), ultimoCerrado.getMonthValue(), "90");
+                ventaProj(1L, ultimoCerrado.getYear(), ultimoCerrado.getMonthValue(), "90", "300000.00");
 
         when(usuarioRepository.findById(5L)).thenReturn(Optional.of(actor));
         when(bodegaRepository.findById(100L)).thenReturn(Optional.of(bodega));
@@ -152,7 +152,7 @@ class SugeridoCompraServiceTest {
         when(detalleOrdenCompraRepository.stockEnTransitoPorBodega(1L, 100L))
                 .thenReturn(List.of());
 
-        SugeridoCompraResponse resp = service.calcular(100L, null, 6, 15, new BigDecimal("1.645"), false, null, null, 5L);
+        SugeridoCompraResponse resp = service.calcular(100L, null, 6, 15, new BigDecimal("1.645"), "INTERMEDIO", null, false, null, null, 5L);
 
         assertThat(resp.totalEvaluados()).isEqualTo(2);
         assertThat(resp.totalCriticos()).isEqualTo(1);
@@ -179,7 +179,7 @@ class SugeridoCompraServiceTest {
 
         YearMonth ultimoCerrado = YearMonth.now().minusMonths(1);
         DetalleFacturaVentaRepository.VentaMensualProductoProjection v1 =
-                ventaProj(1L, ultimoCerrado.getYear(), ultimoCerrado.getMonthValue(), "90");
+                ventaProj(1L, ultimoCerrado.getYear(), ultimoCerrado.getMonthValue(), "90", "300000.00");
 
         DetalleOrdenCompraRepository.StockEnTransitoProjection transito =
                 new DetalleOrdenCompraRepository.StockEnTransitoProjection() {
@@ -198,7 +198,7 @@ class SugeridoCompraServiceTest {
         when(detalleOrdenCompraRepository.stockEnTransitoPorBodega(1L, 100L))
                 .thenReturn(List.of(transito));
 
-        SugeridoCompraResponse resp = service.calcular(100L, null, 6, 15, new BigDecimal("1.645"), false, null, null, 5L);
+        SugeridoCompraResponse resp = service.calcular(100L, null, 6, 15, new BigDecimal("1.645"), "INTERMEDIO", null, false, null, null, 5L);
 
         SugeridoCompraItemResponse item1 = resp.items().get(0);
         // Stock disponible = 5, en tránsito = 24 => efectivo = 29 > PR(21) => prioridad OK, sugerido 0
@@ -216,11 +216,54 @@ class SugeridoCompraServiceTest {
                 };
         when(detalleOrdenCompraRepository.stockEnTransitoPorBodega(1L, 100L))
                 .thenReturn(List.of(transito10));
-        SugeridoCompraResponse resp10 = service.calcular(100L, null, 6, 15, new BigDecimal("1.645"), false, null, null, 5L);
+        SugeridoCompraResponse resp10 = service.calcular(100L, null, 6, 15, new BigDecimal("1.645"), "INTERMEDIO", null, false, null, null, 5L);
         SugeridoCompraItemResponse item10 = resp10.items().get(0);
         assertThat(item10.stockEfectivo()).isEqualByComparingTo("15.000");
         assertThat(item10.prioridad()).isEqualTo("CRITICO");
         assertThat(item10.cantidadSugeridaBase()).isEqualByComparingTo("51.000");
+    }
+
+    @Test
+    void clasificaProductosAbcPorValorVendidoYPermiteFiltrar() {
+        Producto pA = producto(1L, "SKU-A", "Producto Estrella");
+        Producto pB = producto(2L, "SKU-B", "Producto Medio");
+        Producto pC = producto(3L, "SKU-C", "Producto Baja Rotacion");
+        Producto pSinVenta = producto(4L, "SKU-D", "Sin Ventas");
+
+        YearMonth ultimoCerrado = YearMonth.now().minusMonths(1);
+        List<DetalleFacturaVentaRepository.VentaMensualProductoProjection> ventas = List.of(
+                // Total = 1000: A=820 (82%), B=140 (acum antes 82% < 95%), C=40 (acum antes 96% >= 95%)
+                ventaProj(1L, ultimoCerrado.getYear(), ultimoCerrado.getMonthValue(), "50", "820.00"),
+                ventaProj(2L, ultimoCerrado.getYear(), ultimoCerrado.getMonthValue(), "20", "140.00"),
+                ventaProj(3L, ultimoCerrado.getYear(), ultimoCerrado.getMonthValue(), "5", "40.00")
+        );
+
+        when(usuarioRepository.findById(5L)).thenReturn(Optional.of(actor));
+        when(bodegaRepository.findById(100L)).thenReturn(Optional.of(bodega));
+        when(inventarioRepository.findAllActivosNoCompuestosByBodega(100L)).thenReturn(List.of(
+                inventario(pA, bodega, "10.000", "10.0000"),
+                inventario(pB, bodega, "10.000", "10.0000"),
+                inventario(pC, bodega, "10.000", "10.0000"),
+                inventario(pSinVenta, bodega, "10.000", "10.0000")
+        ));
+        when(abastecimientoRepository.findAllByIdBodega(100L)).thenReturn(List.of());
+        when(productoProveedorRepository.findAllActivosConPresentacion()).thenReturn(List.of());
+        when(proveedorRepository.findAll()).thenReturn(List.of());
+        when(detalleVentaRepository.ventasMensualesPorBodega(eq(1L), eq(100L), any(), any())).thenReturn(ventas);
+        when(detalleOrdenCompraRepository.stockEnTransitoPorBodega(1L, 100L)).thenReturn(List.of());
+
+        SugeridoCompraResponse todos = service.calcular(100L, null, 6, 30, new BigDecimal("1.645"), "INTERMEDIO", null, false, null, null, 5L);
+
+        assertThat(todos.totalClaseA()).isEqualTo(1);
+        assertThat(todos.totalClaseB()).isEqualTo(1);
+        assertThat(todos.totalClaseC()).isEqualTo(2);
+
+        SugeridoCompraResponse soloA = service.calcular(100L, null, 6, 30, new BigDecimal("1.645"), "INTERMEDIO", "A", false, null, null, 5L);
+        assertThat(soloA.items()).hasSize(1);
+        assertThat(soloA.items().get(0).sku()).isEqualTo("SKU-A");
+        assertThat(soloA.items().get(0).claseAbc()).isEqualTo("A");
+        assertThat(soloA.items().get(0).participacionVentaPct()).isEqualByComparingTo("82.00");
+        assertThat(soloA.items().get(0).valorVentaPeriodo()).isEqualByComparingTo("820.00");
     }
 
     @Test
@@ -272,12 +315,13 @@ class SugeridoCompraServiceTest {
     }
 
     private DetalleFacturaVentaRepository.VentaMensualProductoProjection ventaProj(
-            Long productoId, int anio, int mes, String qty) {
+            Long productoId, int anio, int mes, String qty, String valor) {
         return new DetalleFacturaVentaRepository.VentaMensualProductoProjection() {
             @Override public Long getProductoId() { return productoId; }
             @Override public Integer getAnio() { return anio; }
             @Override public Integer getMes() { return mes; }
             @Override public BigDecimal getCantidadVendida() { return new BigDecimal(qty); }
+            @Override public BigDecimal getValorVendido() { return new BigDecimal(valor); }
         };
     }
 }

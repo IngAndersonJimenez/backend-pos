@@ -40,9 +40,14 @@ import java.util.stream.Collectors;
 public class SugeridoCompraService {
 
     public static final int DEFAULT_MESES_HISTORIAL = 6;
-    public static final int DEFAULT_DIAS_COBERTURA = 15;
+    public static final int DEFAULT_DIAS_COBERTURA = 30;
+    public static final String DEFAULT_TIPO_SUGERIDO = "INTERMEDIO";
     public static final BigDecimal DEFAULT_NIVEL_SERVICIO_Z = new BigDecimal("1.645"); // 95%
     private static final int DEFAULT_DIAS_REPOSICION = 7;
+    private static final BigDecimal FACTOR_COBERTURA_TOTAL = new BigDecimal("1.25");
+    private static final BigDecimal CIEN = new BigDecimal("100");
+    private static final BigDecimal UMBRAL_ABC_A = new BigDecimal("80.00");
+    private static final BigDecimal UMBRAL_ABC_B = new BigDecimal("95.00");
 
     private static final BigDecimal ZERO_QTY = new BigDecimal("0.000");
     private static final BigDecimal ZERO_COST = new BigDecimal("0.0000");
@@ -89,6 +94,8 @@ public class SugeridoCompraService {
                                            Integer mesesHistorialParam,
                                            Integer diasCoberturaParam,
                                            BigDecimal nivelServicioZParam,
+                                           String tipoSugeridoParam,
+                                           String claseAbcFiltro,
                                            Boolean soloReponer,
                                            String prioridadFiltro,
                                            String q,
@@ -99,6 +106,9 @@ public class SugeridoCompraService {
         int mesesHistorial = normalizarMeses(mesesHistorialParam);
         int diasCobertura = normalizarDiasCobertura(diasCoberturaParam);
         BigDecimal nivelServicioZ = normalizarZ(nivelServicioZParam);
+        String tipoSugerido = normalizarTipoSugerido(tipoSugeridoParam);
+        String claseAbcNorm = (claseAbcFiltro == null || claseAbcFiltro.isBlank())
+                ? null : claseAbcFiltro.trim().toUpperCase(Locale.ROOT);
         String query = (q == null || q.isBlank()) ? null : q.trim().toLowerCase(Locale.ROOT);
         String prioridadNorm = (prioridadFiltro == null || prioridadFiltro.isBlank())
                 ? null : prioridadFiltro.trim().toUpperCase(Locale.ROOT);
@@ -142,6 +152,8 @@ public class SugeridoCompraService {
         LocalDateTime hastaExclusiva = mesActual.atDay(1).atStartOfDay();
 
         Map<Long, Map<YearMonth, BigDecimal>> ventasMensuales = new HashMap<>();
+        Map<Long, BigDecimal> valorVentaPorProducto = new HashMap<>();
+        BigDecimal totalVentasBodega = ZERO_MONEY;
         for (DetalleFacturaVentaRepository.VentaMensualProductoProjection row :
                 detalleVentaRepository.ventasMensualesPorBodega(empresaId, bodegaId, desde, hastaExclusiva)) {
             if (row.getProductoId() == null || row.getAnio() == null || row.getMes() == null) {
@@ -149,8 +161,26 @@ public class SugeridoCompraService {
             }
             YearMonth ym = YearMonth.of(row.getAnio(), row.getMes());
             BigDecimal qty = row.getCantidadVendida() == null ? BigDecimal.ZERO : row.getCantidadVendida();
+            BigDecimal valor = row.getValorVendido() == null ? BigDecimal.ZERO : row.getValorVendido();
             ventasMensuales.computeIfAbsent(row.getProductoId(), k -> new HashMap<>())
                     .merge(ym, qty, BigDecimal::add);
+            if (valor.signum() > 0) {
+                valorVentaPorProducto.merge(row.getProductoId(), valor, BigDecimal::add);
+                totalVentasBodega = totalVentasBodega.add(valor);
+            }
+        }
+
+        // 2b. Clasificación ABC (Pareto 80 / 15 / 5 por valor de venta en la ventana).
+        Map<Long, String> claseAbcMap = clasificarAbc(inventarios, valorVentaPorProducto, totalVentasBodega);
+        int totalClaseA = 0;
+        int totalClaseB = 0;
+        int totalClaseC = 0;
+        for (String cls : claseAbcMap.values()) {
+            switch (cls) {
+                case "A" -> totalClaseA++;
+                case "B" -> totalClaseB++;
+                default -> totalClaseC++;
+            }
         }
 
         // 3. Evaluación por producto.
@@ -159,6 +189,9 @@ public class SugeridoCompraService {
         int totalPorAgotar = 0;
         int totalSobrestock = 0;
         int totalOk = 0;
+        BigDecimal inversionMinimaTotal = ZERO_MONEY;
+        BigDecimal inversionIntermediaTotal = ZERO_MONEY;
+        BigDecimal inversionEscenarioTotal = ZERO_MONEY;
         BigDecimal inversionTotal = ZERO_MONEY;
 
         for (Inventario inv : inventarios) {
@@ -202,48 +235,69 @@ public class SugeridoCompraService {
             BigDecimal prConfig = pa != null && pa.getPuntoReorden() != null ? safeQty(pa.getPuntoReorden()) : ZERO_QTY;
             BigDecimal puntoReorden = prConfig.signum() > 0 ? prConfig : prDinamico.max(stockMinimo);
 
-            // Stock objetivo y cantidad sugerida.
-            BigDecimal stockObjetivo;
+            // Stock objetivo por escenarios (Mínimo, Intermedio, Total).
+            BigDecimal objetivoMinimo = puntoReorden.max(stockMinimo);
+            BigDecimal objetivoIntermedio;
             String origenCalculo;
             if (forecast.mesesObservados() > 0 && forecast.demandaHorizonte().signum() > 0) {
-                stockObjetivo = forecast.demandaHorizonte().add(stockSeguridadAplicado);
+                objetivoIntermedio = forecast.demandaHorizonte().add(stockSeguridadAplicado);
                 if (stockMaximo != null && stockMaximo.signum() > 0) {
-                    stockObjetivo = stockObjetivo.max(stockMaximo);
+                    objetivoIntermedio = objetivoIntermedio.max(stockMaximo);
                 }
                 origenCalculo = "FORECAST_ESTADISTICO";
             } else if (stockMaximo != null && stockMaximo.signum() > 0) {
-                stockObjetivo = stockMaximo;
+                objetivoIntermedio = stockMaximo;
                 origenCalculo = "PARAMETRO_MAXIMO";
             } else {
-                stockObjetivo = puntoReorden.max(stockMinimo);
+                objetivoIntermedio = objetivoMinimo;
                 origenCalculo = "PARAMETRO_MINIMO";
+            }
+            BigDecimal objetivoTotal = objetivoIntermedio.multiply(FACTOR_COBERTURA_TOTAL)
+                    .setScale(3, RoundingMode.HALF_UP);
+            if (stockMaximo != null && stockMaximo.signum() > 0) {
+                objetivoTotal = objetivoTotal.max(stockMaximo);
             }
 
             BigDecimal diasStock = calcularDiasStock(stockEfectivo, forecast.demandaDiariaPromedio());
             String prioridad = clasificarPrioridad(stockEfectivo, stockMaximo, puntoReorden, diasStock, diasReposicion);
+            String claseAbc = claseAbcMap.getOrDefault(productoId, "C");
+            BigDecimal valorVentaProducto = valorVentaPorProducto.getOrDefault(productoId, ZERO_MONEY)
+                    .setScale(2, RoundingMode.HALF_UP);
+            BigDecimal participacionPct = totalVentasBodega.signum() > 0
+                    ? valorVentaProducto.multiply(CIEN).divide(totalVentasBodega, 2, RoundingMode.HALF_UP)
+                    : ZERO_MONEY;
 
-            BigDecimal sugeridoBase = ZERO_QTY;
-            if ("CRITICO".equals(prioridad) || "POR_AGOTAR".equals(prioridad)) {
-                BigDecimal raw = stockObjetivo.subtract(stockEfectivo);
-                if (raw.signum() > 0) {
-                    sugeridoBase = raw.setScale(3, RoundingMode.HALF_UP);
-                }
-            }
+            // Cantidades base por escenario (solo cuando requiere reposición).
+            boolean requiereReposicion = "CRITICO".equals(prioridad) || "POR_AGOTAR".equals(prioridad);
+            BigDecimal baseMinimo = calcularFaltante(objetivoMinimo, stockEfectivo, requiereReposicion);
+            BigDecimal baseIntermedio = calcularFaltante(objetivoIntermedio, stockEfectivo, requiereReposicion);
+            BigDecimal baseTotal = calcularFaltante(objetivoTotal, stockEfectivo, requiereReposicion);
 
-            // Redondeo a presentación de compra (CEILING a múltiplos enteros de empaque si factor > 1).
+            BigDecimal sugeridoBase = switch (tipoSugerido) {
+                case "MINIMO" -> baseMinimo;
+                case "TOTAL" -> baseTotal;
+                default -> baseIntermedio;
+            };
+
+            // Redondeo a presentación de compra (CEILING a múltiplos enteros de empaque).
             ProductoPresentacion pres = (pp != null) ? pp.getPresentacion() : null;
             BigDecimal factor = (pres != null && pres.getFactorABase() != null && pres.getFactorABase().signum() > 0)
                     ? pres.getFactorABase().setScale(6, RoundingMode.HALF_UP)
                     : ONE_FACTOR;
-            BigDecimal sugeridoPresentacion = ZERO_QTY;
-            if (sugeridoBase.signum() > 0) {
-                sugeridoPresentacion = sugeridoBase.divide(factor, 0, RoundingMode.CEILING)
-                        .setScale(3, RoundingMode.HALF_UP);
-            }
+            BigDecimal sugeridoMinPres = redondearPresentacion(baseMinimo, factor);
+            BigDecimal sugeridoIntPres = redondearPresentacion(baseIntermedio, factor);
+            BigDecimal sugeridoTotPres = redondearPresentacion(baseTotal, factor);
+            BigDecimal sugeridoPresentacion = switch (tipoSugerido) {
+                case "MINIMO" -> sugeridoMinPres;
+                case "TOTAL" -> sugeridoTotPres;
+                default -> sugeridoIntPres;
+            };
 
             BigDecimal costoUnitarioRef = resolverCostoUnitario(pp, inv.getCostoPromedio(), factor);
-            BigDecimal costoTotal = sugeridoPresentacion.multiply(costoUnitarioRef)
-                    .setScale(2, RoundingMode.HALF_UP);
+            BigDecimal costoMinimo = sugeridoMinPres.multiply(costoUnitarioRef).setScale(2, RoundingMode.HALF_UP);
+            BigDecimal costoIntermedio = sugeridoIntPres.multiply(costoUnitarioRef).setScale(2, RoundingMode.HALF_UP);
+            BigDecimal costoTotalEsc = sugeridoTotPres.multiply(costoUnitarioRef).setScale(2, RoundingMode.HALF_UP);
+            BigDecimal costoTotal = sugeridoPresentacion.multiply(costoUnitarioRef).setScale(2, RoundingMode.HALF_UP);
 
             switch (prioridad) {
                 case "CRITICO" -> totalCriticos++;
@@ -258,6 +312,12 @@ public class SugeridoCompraService {
             if (prioridadNorm != null && !prioridadNorm.equals(prioridad)) {
                 continue;
             }
+            if (claseAbcNorm != null && !claseAbcNorm.equals(claseAbc)) {
+                continue;
+            }
+            inversionMinimaTotal = inversionMinimaTotal.add(costoMinimo);
+            inversionIntermediaTotal = inversionIntermediaTotal.add(costoIntermedio);
+            inversionEscenarioTotal = inversionEscenarioTotal.add(costoTotalEsc);
             inversionTotal = inversionTotal.add(costoTotal);
 
             todosItems.add(new SugeridoCompraItemResponse(
@@ -288,8 +348,17 @@ public class SugeridoCompraService {
                     diasStock,
                     sugeridoBase,
                     sugeridoPresentacion,
+                    sugeridoMinPres,
+                    sugeridoIntPres,
+                    sugeridoTotPres,
+                    costoMinimo,
+                    costoIntermedio,
+                    costoTotalEsc,
                     costoUnitarioRef,
                     costoTotal,
+                    valorVentaProducto,
+                    participacionPct,
+                    claseAbc,
                     forecast.mae(),
                     forecast.rmse(),
                     forecast.wape(),
@@ -339,11 +408,18 @@ public class SugeridoCompraService {
                 mesesHistorial,
                 diasCobertura,
                 nivelServicioZ,
+                tipoSugerido,
                 inventarios.size(),
                 totalCriticos,
                 totalPorAgotar,
                 totalSobrestock,
                 totalOk,
+                totalClaseA,
+                totalClaseB,
+                totalClaseC,
+                inversionMinimaTotal,
+                inversionIntermediaTotal,
+                inversionEscenarioTotal,
                 inversionTotal,
                 resumenProveedores,
                 todosItems
@@ -526,6 +602,71 @@ public class SugeridoCompraService {
             throw new IllegalArgumentException("El factor de nivel de servicio Z debe estar entre 0 y 3.5");
         }
         return value.setScale(3, RoundingMode.HALF_UP);
+    }
+
+    private Map<Long, String> clasificarAbc(List<Inventario> inventarios,
+                                            Map<Long, BigDecimal> valorVentaPorProducto,
+                                            BigDecimal totalVentas) {
+        Map<Long, String> result = new HashMap<>();
+        if (totalVentas == null || totalVentas.signum() <= 0) {
+            for (Inventario inv : inventarios) {
+                result.put(inv.getProducto().getIdProducto(), "C");
+            }
+            return result;
+        }
+        List<Long> ordenados = inventarios.stream()
+                .map(inv -> inv.getProducto().getIdProducto())
+                .distinct()
+                .sorted(Comparator.comparing(
+                        (Long id) -> valorVentaPorProducto.getOrDefault(id, ZERO_MONEY),
+                        Comparator.reverseOrder()))
+                .toList();
+
+        BigDecimal acumulado = ZERO_MONEY;
+        for (int i = 0; i < ordenados.size(); i++) {
+            Long id = ordenados.get(i);
+            BigDecimal valor = valorVentaPorProducto.getOrDefault(id, ZERO_MONEY);
+            if (valor.signum() <= 0) {
+                result.put(id, "C");
+                continue;
+            }
+            BigDecimal pctAntes = acumulado.multiply(CIEN).divide(totalVentas, 2, RoundingMode.HALF_UP);
+            acumulado = acumulado.add(valor);
+            if (i == 0 || pctAntes.compareTo(UMBRAL_ABC_A) < 0) {
+                result.put(id, "A");
+            } else if (pctAntes.compareTo(UMBRAL_ABC_B) < 0) {
+                result.put(id, "B");
+            } else {
+                result.put(id, "C");
+            }
+        }
+        return result;
+    }
+
+    private BigDecimal calcularFaltante(BigDecimal objetivo, BigDecimal stockEfectivo, boolean requiereReposicion) {
+        if (!requiereReposicion) {
+            return ZERO_QTY;
+        }
+        BigDecimal raw = objetivo.subtract(stockEfectivo);
+        return raw.signum() > 0 ? raw.setScale(3, RoundingMode.HALF_UP) : ZERO_QTY;
+    }
+
+    private BigDecimal redondearPresentacion(BigDecimal qtyBase, BigDecimal factor) {
+        if (qtyBase == null || qtyBase.signum() <= 0) {
+            return ZERO_QTY;
+        }
+        return qtyBase.divide(factor, 0, RoundingMode.CEILING).setScale(3, RoundingMode.HALF_UP);
+    }
+
+    private String normalizarTipoSugerido(String value) {
+        if (value == null || value.isBlank()) {
+            return DEFAULT_TIPO_SUGERIDO;
+        }
+        String norm = value.trim().toUpperCase(Locale.ROOT);
+        if (!Set.of("MINIMO", "INTERMEDIO", "TOTAL").contains(norm)) {
+            throw new IllegalArgumentException("Tipo de sugerido inválido. Usa: MINIMO, INTERMEDIO o TOTAL");
+        }
+        return norm;
     }
 
     private BigDecimal safeQty(BigDecimal value) {
