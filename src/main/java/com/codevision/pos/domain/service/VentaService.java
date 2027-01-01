@@ -485,6 +485,12 @@ public class VentaService {
         ProductoPrecioHistorial precio = precios.findVigentes(producto.getIdProducto(), fechaReferencia).stream().findFirst()
                 .orElseThrow(() -> new IllegalStateException("El producto no tiene precio vigente: " + producto.getSku()));
         BigDecimal bruto = cantidadBase.multiply(precio.getPrecioVenta()).setScale(2, RoundingMode.HALF_UP);
+        if (presentacion != null && presentacion.getDescuentoVolumenPct() != null
+                && presentacion.getDescuentoVolumenPct().signum() > 0) {
+            BigDecimal factorDescuento = BigDecimal.ONE.subtract(
+                    presentacion.getDescuentoVolumenPct().divide(BigDecimal.valueOf(100), 6, RoundingMode.HALF_UP));
+            bruto = bruto.multiply(factorDescuento).setScale(2, RoundingMode.HALF_UP);
+        }
         BigDecimal descuentoManual = dinero(requestLinea.descuento());
         if (descuentoManual.signum() < 0) throw new IllegalArgumentException("El descuento no puede ser negativo");
         if (descuentoManual.compareTo(bruto) > 0) throw new IllegalArgumentException("El descuento supera el valor de la línea");

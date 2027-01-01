@@ -312,8 +312,10 @@ public class ProductoService {
                 String tipoCodigo = request.tipoCodigo() == null ? "EAN13" : request.tipoCodigo().toUpperCase();
                 if (!Set.of("EAN13", "EAN8", "UPC", "INTERNO", "OTRO").contains(tipoCodigo)) throw new IllegalArgumentException("Tipo de código de barras inválido");
                 ProductoCodigoBarras codigo = codigosBarras.findByCodigoBarrasIgnoreCase(request.codigoBarras().trim()).orElse(null);
-                if (codigo != null && !codigo.getProducto().getIdProducto().equals(producto.getIdProducto()))
+                if (codigo != null && !codigo.getProducto().getIdProducto().equals(producto.getIdProducto())
+                        && Boolean.TRUE.equals(codigo.getActivo())) {
                     throw new IllegalArgumentException("El código de barras ya pertenece a otro producto");
+                }
                 if (codigo == null) codigo = new ProductoCodigoBarras();
                 codigo.setProducto(producto); codigo.setCodigoBarras(request.codigoBarras().trim());
                 codigo.setTipoCodigo(tipoCodigo);
@@ -321,7 +323,21 @@ public class ProductoService {
                 codigo.setActivo(request.activo()); codigosBarras.save(codigo);
             }
         }
-        if (r.presentaciones() != null) productoPresentacionService.sincronizar(producto.getIdProducto(), r.presentaciones());
+        if (r.presentaciones() != null) {
+            BigDecimal precioEval = r.precioVenta();
+            BigDecimal costoEval = r.precioCompraReferencia();
+            if (precioEval == null || costoEval == null) {
+                ProductoPrecioHistorial vigente = preciosHistorial
+                        .findVigentes(producto.getIdProducto(), LocalDateTime.now())
+                        .stream().findFirst().orElse(null);
+                if (vigente != null) {
+                    if (precioEval == null) precioEval = vigente.getPrecioVenta();
+                    if (costoEval == null) costoEval = vigente.getPrecioCompraReferencia();
+                }
+            }
+            ProductoPresentacionService.validarTopesDescuentoVolumen(r.presentaciones(), precioEval, costoEval);
+            productoPresentacionService.sincronizar(producto.getIdProducto(), r.presentaciones());
+        }
         if (r.impuestos() != null) {
             productoImpuestos.findAllByIdProducto(producto.getIdProducto()).forEach(i -> i.setActivo(false));
             for (ProductoImpuestoRequest request : r.impuestos()) {
@@ -395,8 +411,9 @@ public class ProductoService {
     }
 
     private PresentacionResponse mapearPresentacion(ProductoPresentacion pr) {
+        BigDecimal desc = pr.getDescuentoVolumenPct() == null ? BigDecimal.ZERO : pr.getDescuentoVolumenPct();
         return new PresentacionResponse(pr.getIdPresentacion(), pr.getNombre(), pr.getMedida().getIdMedida(),
-                pr.getFactorABase(), Boolean.TRUE.equals(pr.getPermiteCompra()),
+                pr.getFactorABase(), desc, Boolean.TRUE.equals(pr.getPermiteCompra()),
                 Boolean.TRUE.equals(pr.getPermiteVenta()), Boolean.TRUE.equals(pr.getActivo()));
     }
 

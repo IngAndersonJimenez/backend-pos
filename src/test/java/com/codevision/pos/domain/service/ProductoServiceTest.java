@@ -11,6 +11,8 @@ import com.codevision.pos.domain.repository.catalogo.ProductoImpuestoRepository;
 import com.codevision.pos.domain.repository.catalogo.ProductoPrecioHistorialRepository;
 import com.codevision.pos.domain.repository.catalogo.ProductoPresentacionRepository;
 import com.codevision.pos.domain.repository.catalogo.ProductoRepository;
+import com.codevision.pos.domain.service.dto.producto.CodigoBarrasRequest;
+import com.codevision.pos.domain.service.dto.producto.ProductoRequest;
 import com.codevision.pos.domain.service.dto.producto.ProductoResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -115,5 +117,83 @@ class ProductoServiceTest {
         assertThatThrownBy(() -> service.buscarPorCodigoBarras("7701234567890"))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("inactivo");
+    }
+
+    @Test
+    void actualizarPermiteReasignarCodigoDeBarrasInactivoDeOtroProducto() {
+        Medida unidad = new Medida();
+        unidad.setIdMedida(1L);
+
+        Producto productoBase = new Producto();
+        productoBase.setIdProducto(1L); productoBase.setSku("7702004001917");
+        productoBase.setDescripcion("AGUILA ORIGINAL LATA UNIDAD");
+        productoBase.setMedidaInventario(unidad); productoBase.setActivo(true);
+
+        Producto productoViejo = new Producto();
+        productoViejo.setIdProducto(2L); productoViejo.setSku("7702004001924");
+
+        ProductoCodigoBarras codigoInactivo = new ProductoCodigoBarras();
+        codigoInactivo.setCodigoBarras("7702004001924");
+        codigoInactivo.setProducto(productoViejo);
+        codigoInactivo.setActivo(false);
+
+        when(productos.findById(1L)).thenReturn(Optional.of(productoBase));
+        when(productos.existsBySkuIgnoreCaseAndIdProductoNot("7702004001917", 1L)).thenReturn(false);
+        when(medidaService.exigir(1L)).thenReturn(unidad);
+        when(productos.save(any(Producto.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(codigosBarras.findAllByProducto_IdProducto(1L)).thenReturn(List.of());
+        when(codigosBarras.findByCodigoBarrasIgnoreCase("7702004001924")).thenReturn(Optional.of(codigoInactivo));
+        when(codigosBarras.save(any(ProductoCodigoBarras.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(productoImpuestos.findAllByIdProducto(1L)).thenReturn(List.of());
+
+        ProductoRequest req = new ProductoRequest(
+                "7702004001917", "AGUILA ORIGINAL LATA UNIDAD", null,
+                null, null, null, 1L, false, false, null, true, null, null, null,
+                List.of(new CodigoBarrasRequest("7702004001924", "EAN13", new BigDecimal("6"), false, true)),
+                null, null
+        );
+
+        service.actualizar(1L, req, 1L);
+
+        assertThat(codigoInactivo.getProducto().getIdProducto()).isEqualTo(1L);
+        assertThat(codigoInactivo.getFactorConversion()).isEqualByComparingTo("6");
+        assertThat(codigoInactivo.getActivo()).isTrue();
+    }
+
+    @Test
+    void actualizarRechazaCodigoDeBarrasActivoDeOtroProducto() {
+        Medida unidad = new Medida();
+        unidad.setIdMedida(1L);
+
+        Producto productoBase = new Producto();
+        productoBase.setIdProducto(1L); productoBase.setSku("7702004001917");
+        productoBase.setDescripcion("AGUILA ORIGINAL LATA UNIDAD");
+        productoBase.setMedidaInventario(unidad); productoBase.setActivo(true);
+
+        Producto productoViejo = new Producto();
+        productoViejo.setIdProducto(2L); productoViejo.setSku("7702004001924");
+
+        ProductoCodigoBarras codigoActivo = new ProductoCodigoBarras();
+        codigoActivo.setCodigoBarras("7702004001924");
+        codigoActivo.setProducto(productoViejo);
+        codigoActivo.setActivo(true);
+
+        when(productos.findById(1L)).thenReturn(Optional.of(productoBase));
+        when(productos.existsBySkuIgnoreCaseAndIdProductoNot("7702004001917", 1L)).thenReturn(false);
+        when(medidaService.exigir(1L)).thenReturn(unidad);
+        when(productos.save(any(Producto.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(codigosBarras.findAllByProducto_IdProducto(1L)).thenReturn(List.of());
+        when(codigosBarras.findByCodigoBarrasIgnoreCase("7702004001924")).thenReturn(Optional.of(codigoActivo));
+
+        ProductoRequest req = new ProductoRequest(
+                "7702004001917", "AGUILA ORIGINAL LATA UNIDAD", null,
+                null, null, null, 1L, false, false, null, true, null, null, null,
+                List.of(new CodigoBarrasRequest("7702004001924", "EAN13", new BigDecimal("6"), false, true)),
+                null, null
+        );
+
+        assertThatThrownBy(() -> service.actualizar(1L, req, 1L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("ya pertenece a otro producto");
     }
 }

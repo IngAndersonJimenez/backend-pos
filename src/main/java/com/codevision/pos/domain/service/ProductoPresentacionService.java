@@ -8,6 +8,8 @@ import com.codevision.pos.domain.service.dto.producto.PresentacionRequest;
 import com.codevision.pos.domain.service.dto.producto.PresentacionResponse;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.List;
 import java.util.NoSuchElementException;
 
@@ -75,6 +77,8 @@ public class ProductoPresentacionService {
         var medida = medidas.exigir(r.medidaId());
         if (!Boolean.TRUE.equals(medida.getActivo())) throw new IllegalArgumentException("La medida debe estar activa");
         p.setProducto(producto); p.setNombre(r.nombre().trim()); p.setMedida(medida); p.setFactorABase(r.factorABase());
+        BigDecimal desc = r.descuentoVolumenPct() == null ? BigDecimal.ZERO : r.descuentoVolumenPct().setScale(2, RoundingMode.HALF_UP);
+        p.setDescuentoVolumenPct(desc);
         p.setPermiteCompra(r.permiteCompra()); p.setPermiteVenta(r.permiteVenta()); p.setActivo(r.activo());
         return p;
     }
@@ -83,6 +87,46 @@ public class ProductoPresentacionService {
         if (r == null || r.nombre() == null || r.nombre().isBlank() || r.nombre().trim().length() > 80
                 || r.factorABase() == null || r.factorABase().signum() <= 0 || r.medidaId() == null)
             throw new IllegalArgumentException("Nombre, medida y factor positivo son obligatorios para presentación");
+        if (r.descuentoVolumenPct() != null
+                && (r.descuentoVolumenPct().signum() < 0 || r.descuentoVolumenPct().compareTo(BigDecimal.valueOf(100)) >= 0)) {
+            throw new IllegalArgumentException("El descuento por volumen debe estar entre 0% y menor a 100%");
+        }
+    }
+
+    public static void validarTopesDescuentoVolumen(List<PresentacionRequest> requests,
+                                                    BigDecimal precioVenta,
+                                                    BigDecimal costoReferencia) {
+        if (requests == null || requests.isEmpty()) return;
+        boolean tieneDescuento = requests.stream()
+                .anyMatch(r -> r != null && r.activo()
+                        && r.descuentoVolumenPct() != null
+                        && r.descuentoVolumenPct().signum() > 0);
+        if (!tieneDescuento) return;
+
+        if (costoReferencia == null || costoReferencia.signum() <= 0) {
+            throw new IllegalArgumentException(
+                    "Para configurar descuento por volumen primero debes registrar el costo sin IVA del producto");
+        }
+        if (precioVenta == null || precioVenta.signum() <= 0) {
+            throw new IllegalArgumentException(
+                    "Para configurar descuento por volumen el producto debe tener un precio de venta válido");
+        }
+        BigDecimal margenRealPct = precioVenta.subtract(costoReferencia)
+                .multiply(BigDecimal.valueOf(100))
+                .divide(precioVenta, 4, RoundingMode.HALF_UP);
+        if (margenRealPct.signum() <= 0) {
+            throw new IllegalArgumentException(
+                    "No se puede configurar descuento por volumen porque el producto no tiene margen positivo");
+        }
+        BigDecimal maxDescuentoPct = margenRealPct.divide(BigDecimal.valueOf(2), 2, RoundingMode.HALF_UP);
+        for (PresentacionRequest r : requests) {
+            if (r == null || !r.activo() || r.descuentoVolumenPct() == null || r.descuentoVolumenPct().signum() <= 0) continue;
+            if (r.descuentoVolumenPct().compareTo(maxDescuentoPct) > 0) {
+                throw new IllegalArgumentException(
+                        "El descuento por volumen de '" + r.nombre().trim() + "' (" + r.descuentoVolumenPct()
+                                + "%) supera la mitad del margen unitario (máximo permitido: " + maxDescuentoPct + "%)");
+            }
+        }
     }
     private void validarNombre(Long productoId, String nombre, Long id) {
         boolean exists = id == null ? presentaciones.existsByProducto_IdProductoAndNombre(productoId, nombre)
@@ -91,7 +135,9 @@ public class ProductoPresentacionService {
     }
     private Producto producto(Long id) { return productos.findById(id).orElseThrow(() -> new NoSuchElementException("No existe producto " + id)); }
     private PresentacionResponse respuesta(ProductoPresentacion p) {
+        BigDecimal desc = p.getDescuentoVolumenPct() == null ? BigDecimal.ZERO : p.getDescuentoVolumenPct();
         return new PresentacionResponse(p.getIdPresentacion(), p.getNombre(), p.getMedida().getIdMedida(), p.getFactorABase(),
+                desc,
                 Boolean.TRUE.equals(p.getPermiteCompra()), Boolean.TRUE.equals(p.getPermiteVenta()), Boolean.TRUE.equals(p.getActivo()));
     }
 }

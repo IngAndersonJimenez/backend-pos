@@ -27,6 +27,8 @@ public class ProductoPrecioHistorial {
     private BigDecimal precioVenta;
     @Column(name = "precio_compra_referencia", precision = 18, scale = 4, nullable = true)
     private BigDecimal precioCompraReferencia;
+    @Column(name = "margen_porcentaje", precision = 7, scale = 4, nullable = true)
+    private BigDecimal margenPorcentaje;
     @Column(name = "fecha_inicio", nullable = false)
     private LocalDateTime fechaInicio;
     @Column(name = "fecha_fin", nullable = true)
