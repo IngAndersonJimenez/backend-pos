@@ -10,6 +10,8 @@ import com.codevision.pos.domain.service.dto.producto.PrecioProductoRequest;
 import com.codevision.pos.domain.service.dto.producto.PrecioProductoResponse;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -49,7 +51,17 @@ public class PrecioProductoService {
         }
         ProductoPrecioHistorial precio = new ProductoPrecioHistorial();
         precio.setProducto(producto); precio.setPrecioVenta(request.precioVenta());
-        precio.setPrecioCompraReferencia(request.precioCompraReferencia()); precio.setFechaInicio(ahora);
+        precio.setPrecioCompraReferencia(request.precioCompraReferencia());
+        if (request.precioVenta() != null && request.precioVenta().signum() > 0
+                && request.precioCompraReferencia() != null && request.precioCompraReferencia().signum() > 0) {
+            BigDecimal margen = request.precioVenta().subtract(request.precioCompraReferencia())
+                    .multiply(BigDecimal.valueOf(100))
+                    .divide(request.precioVenta(), 4, RoundingMode.HALF_UP);
+            if (margen.compareTo(BigDecimal.valueOf(-1000)) >= 0 && margen.compareTo(BigDecimal.valueOf(100)) < 0) {
+                precio.setMargenPorcentaje(margen);
+            }
+        }
+        precio.setFechaInicio(ahora);
         precio.setMotivo(limpiar(request.motivo()));
         if (usuarioId != null) precio.setUsuario(usuarios.findById(usuarioId).orElseThrow(() -> new NoSuchElementException("No existe usuario " + usuarioId)));
         return respuesta(precios.save(precio));

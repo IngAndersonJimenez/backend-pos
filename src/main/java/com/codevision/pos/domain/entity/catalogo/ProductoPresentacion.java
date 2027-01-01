@@ -28,6 +28,8 @@ public class ProductoPresentacion {
     private Medida medida;
     @Column(name = "factor_a_base", precision = 18, scale = 6, nullable = false)
     private BigDecimal factorABase;
+    @Column(name = "descuento_volumen_pct", precision = 5, scale = 2, nullable = false)
+    private BigDecimal descuentoVolumenPct = BigDecimal.ZERO;
     @Column(name = "permite_compra", nullable = false)
     private Boolean permiteCompra;
     @Column(name = "permite_venta", nullable = false)
