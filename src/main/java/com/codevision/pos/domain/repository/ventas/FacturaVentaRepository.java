@@ -52,7 +52,7 @@ public interface FacturaVentaRepository extends JpaRepository<FacturaVenta, Long
     }
 
     interface VentaDiariaProjection {
-        java.time.LocalDate getFecha();
+        String getFecha();
         java.math.BigDecimal getTotal();
         Long getTransacciones();
     }
@@ -63,14 +63,14 @@ public interface FacturaVentaRepository extends JpaRepository<FacturaVenta, Long
             where f.sucursal.empresa.idEmpresa = :empresaId
               and f.estado = 'PAGADA'
               and f.fechaVenta >= :desde
-              and f.fechaVenta <= :hasta
+              and f.fechaVenta < :hastaExclusiva
             """)
     ResumenVentasProjection resumirPagadasEnRango(@Param("empresaId") Long empresaId,
                                                   @Param("desde") LocalDateTime desde,
-                                                  @Param("hasta") LocalDateTime hasta);
+                                                  @Param("hastaExclusiva") LocalDateTime hastaExclusiva);
 
     @Query(value = """
-            SELECT DATE(f.fecha_venta) AS fecha,
+            SELECT DATE_FORMAT(f.fecha_venta, '%Y-%m-%d') AS fecha,
                    COALESCE(SUM(f.total), 0) AS total,
                    COUNT(f.id_factura_venta) AS transacciones
             FROM factura_venta f
@@ -78,11 +78,11 @@ public interface FacturaVentaRepository extends JpaRepository<FacturaVenta, Long
             WHERE s.id_empresa = :empresaId
               AND f.estado = 'PAGADA'
               AND f.fecha_venta >= :desde
-              AND f.fecha_venta <= :hasta
-            GROUP BY DATE(f.fecha_venta)
-            ORDER BY DATE(f.fecha_venta) ASC
+              AND f.fecha_venta < :hastaExclusiva
+            GROUP BY DATE_FORMAT(f.fecha_venta, '%Y-%m-%d')
+            ORDER BY fecha ASC
             """, nativeQuery = true)
     java.util.List<VentaDiariaProjection> ventasDiariasPagadas(@Param("empresaId") Long empresaId,
                                                                @Param("desde") LocalDateTime desde,
-                                                               @Param("hasta") LocalDateTime hasta);
+                                                               @Param("hastaExclusiva") LocalDateTime hastaExclusiva);
 }

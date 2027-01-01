@@ -28,6 +28,7 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -40,6 +41,8 @@ public class DashboardService {
     private static final BigDecimal ZERO = new BigDecimal("0.00");
     private static final BigDecimal ZERO_QTY = new BigDecimal("0.000");
     private static final BigDecimal CIEN = new BigDecimal("100");
+    private static final ZoneId BOGOTA = ZoneId.of("America/Bogota");
+    private static final LocalTime FIN_DE_DIA = LocalTime.of(23, 59, 59);
 
     private final UsuarioRepository usuarios;
     private final FacturaVentaRepository facturasVenta;
@@ -79,25 +82,27 @@ public class DashboardService {
         Long empresaId = actor.getEmpresa().getIdEmpresa();
         int dias = normalizarDias(diasSolicitados);
 
-        LocalDate hoy = LocalDate.now();
+        LocalDate hoy = LocalDate.now(BOGOTA);
         LocalDate inicioPeriodo = hoy.minusDays(dias - 1L);
-        LocalDateTime hoyInicio = hoy.atStartOfDay();
-        LocalDateTime hoyFin = hoy.atTime(LocalTime.MAX);
         LocalDateTime periodoInicio = inicioPeriodo.atStartOfDay();
+        LocalDateTime hoyFinInclusivo = hoy.atTime(FIN_DE_DIA);
+        LocalDateTime hoyFinExclusivo = hoy.plusDays(1).atStartOfDay();
 
-        FacturaVentaRepository.ResumenVentasProjection resumenHoy =
-                facturasVenta.resumirPagadasEnRango(empresaId, hoyInicio, hoyFin);
-        BigDecimal ventasHoy = dinero(resumenHoy == null ? null : resumenHoy.getTotal());
-        long transaccionesHoy = resumenHoy == null || resumenHoy.getTransacciones() == null ? 0L : resumenHoy.getTransacciones();
+        // Fuente única de verdad para KPIs de hoy, acumulado del periodo y gráfico diario
+        List<VentaDiariaResponse> serieVentas = construirSerieVentas(empresaId, inicioPeriodo, hoy, periodoInicio, hoyFinExclusivo);
+        VentaDiariaResponse filaHoy = serieVentas.getLast();
+        BigDecimal ventasHoy = dinero(filaHoy.total());
+        long transaccionesHoy = filaHoy.transacciones();
         BigDecimal ticketPromedioHoy = transaccionesHoy > 0
                 ? ventasHoy.divide(BigDecimal.valueOf(transaccionesHoy), 2, RoundingMode.HALF_UP)
                 : ZERO;
 
-        FacturaVentaRepository.ResumenVentasProjection resumenPeriodo =
-                facturasVenta.resumirPagadasEnRango(empresaId, periodoInicio, hoyFin);
-        BigDecimal ventasPeriodo = dinero(resumenPeriodo == null ? null : resumenPeriodo.getTotal());
-        long transaccionesPeriodo = resumenPeriodo == null || resumenPeriodo.getTransacciones() == null
-                ? 0L : resumenPeriodo.getTransacciones();
+        BigDecimal ventasPeriodo = dinero(serieVentas.stream()
+                .map(VentaDiariaResponse::total)
+                .reduce(ZERO, BigDecimal::add));
+        long transaccionesPeriodo = serieVentas.stream()
+                .mapToLong(VentaDiariaResponse::transacciones)
+                .sum();
 
         long cajasAbiertas = cajaSesiones.findAbiertasPorEmpresa(empresaId, "ABIERTA").size();
         long productosSinStock = inventarios.contarSinStockPorEmpresa(empresaId);
@@ -109,16 +114,15 @@ public class DashboardService {
         BigDecimal cxpVencido = dinero(cxp == null ? null : cxp.getTotalVencido());
         long cxpVencidas = cxp == null || cxp.getCuentasVencidas() == null ? 0L : cxp.getCuentasVencidas();
 
-        List<VentaDiariaResponse> serieVentas = construirSerieVentas(empresaId, inicioPeriodo, hoy, periodoInicio, hoyFin);
-        List<VentaMedioPagoResumenResponse> porMedio = construirMediosPago(empresaId, periodoInicio, hoyFin);
-        List<ProductoTopVentaResponse> topProductos = construirTopProductos(empresaId, periodoInicio, hoyFin);
-        List<ProductoReposicionResponse> productosPorReponer = construirProductosPorReponer(empresaId, periodoInicio, hoyFin);
-        List<VentaCategoriaResumenResponse> ventasPorCategoria = construirVentasPorCategoria(empresaId, periodoInicio, hoyFin, ventasPeriodo);
-        RentabilidadPeriodoResponse rentabilidadPeriodo = construirRentabilidadPeriodo(empresaId, inicioPeriodo, hoy, periodoInicio, hoyFin, ventasPeriodo);
+        List<VentaMedioPagoResumenResponse> porMedio = construirMediosPago(empresaId, periodoInicio, hoyFinInclusivo);
+        List<ProductoTopVentaResponse> topProductos = construirTopProductos(empresaId, periodoInicio, hoyFinInclusivo);
+        List<ProductoReposicionResponse> productosPorReponer = construirProductosPorReponer(empresaId, periodoInicio, hoyFinInclusivo);
+        List<VentaCategoriaResumenResponse> ventasPorCategoria = construirVentasPorCategoria(empresaId, periodoInicio, hoyFinInclusivo, ventasPeriodo);
+        RentabilidadPeriodoResponse rentabilidadPeriodo = construirRentabilidadPeriodo(empresaId, inicioPeriodo, hoy, periodoInicio, hoyFinInclusivo, ventasPeriodo);
 
         return new DashboardResumenResponse(
                 dias,
-                LocalDateTime.now(),
+                LocalDateTime.now(BOGOTA),
                 ventasHoy,
                 transaccionesHoy,
                 ticketPromedioHoy,
@@ -140,14 +144,14 @@ public class DashboardService {
     }
 
     private List<VentaDiariaResponse> construirSerieVentas(Long empresaId, LocalDate inicio, LocalDate fin,
-                                                           LocalDateTime desde, LocalDateTime hasta) {
+                                                           LocalDateTime desde, LocalDateTime hastaExclusiva) {
         Map<LocalDate, VentaDiariaResponse> porFecha = new HashMap<>();
         List<FacturaVentaRepository.VentaDiariaProjection> filas =
-                facturasVenta.ventasDiariasPagadas(empresaId, desde, hasta);
+                facturasVenta.ventasDiariasPagadas(empresaId, desde, hastaExclusiva);
         if (filas != null) {
             for (FacturaVentaRepository.VentaDiariaProjection fila : filas) {
-                if (fila == null || fila.getFecha() == null) continue;
-                LocalDate fecha = fila.getFecha();
+                if (fila == null || fila.getFecha() == null || fila.getFecha().isBlank()) continue;
+                LocalDate fecha = LocalDate.parse(fila.getFecha());
                 long tx = fila.getTransacciones() == null ? 0L : fila.getTransacciones();
                 porFecha.put(fecha, new VentaDiariaResponse(fecha, dinero(fila.getTotal()), tx));
             }

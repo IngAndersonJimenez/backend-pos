@@ -54,25 +54,19 @@ class DashboardServiceTest {
         actor.setActivo(true);
         when(usuarios.findById(10L)).thenReturn(Optional.of(actor));
 
-        FacturaVentaRepository.ResumenVentasProjection hoyProj = new FacturaVentaRepository.ResumenVentasProjection() {
-            public BigDecimal getTotal() { return new BigDecimal("100000"); }
-            public Long getTransacciones() { return 3L; }
+        LocalDate hoy = LocalDate.now(java.time.ZoneId.of("America/Bogota"));
+        FacturaVentaRepository.VentaDiariaProjection diaAyer = new FacturaVentaRepository.VentaDiariaProjection() {
+            public String getFecha() { return hoy.minusDays(1).toString(); }
+            public BigDecimal getTotal() { return new BigDecimal("250000"); }
+            public Long getTransacciones() { return 7L; }
         };
-        FacturaVentaRepository.ResumenVentasProjection periodoProj = new FacturaVentaRepository.ResumenVentasProjection() {
-            public BigDecimal getTotal() { return new BigDecimal("350000"); }
-            public Long getTransacciones() { return 10L; }
-        };
-        when(facturasVenta.resumirPagadasEnRango(eq(1L), any(LocalDateTime.class), any(LocalDateTime.class)))
-                .thenReturn(hoyProj, periodoProj);
-
-        LocalDate hoy = LocalDate.now();
         FacturaVentaRepository.VentaDiariaProjection diaHoy = new FacturaVentaRepository.VentaDiariaProjection() {
-            public LocalDate getFecha() { return hoy; }
+            public String getFecha() { return hoy.toString(); }
             public BigDecimal getTotal() { return new BigDecimal("100000"); }
             public Long getTransacciones() { return 3L; }
         };
         when(facturasVenta.ventasDiariasPagadas(eq(1L), any(LocalDateTime.class), any(LocalDateTime.class)))
-                .thenReturn(List.of(diaHoy));
+                .thenReturn(List.of(diaAyer, diaHoy));
 
         when(cajaSesiones.findAbiertasPorEmpresa(1L, "ABIERTA")).thenReturn(List.of(new CajaSesion()));
         when(inventarios.contarSinStockPorEmpresa(1L)).thenReturn(4L);
